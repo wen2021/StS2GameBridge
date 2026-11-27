@@ -311,6 +311,7 @@ GameBridge/
 - 原生坐标标定：[docs/native-coords.md](docs/native-coords.md)（Godot 4.5.1 偏移表 + 验证截图）
 - 卡牌目录报告：[docs/card-catalog.md](docs/card-catalog.md)
 - API 契约：[docs/bridge-state-api.md](docs/bridge-state-api.md)
+- **当前交接快照：[HANDOFF.md](HANDOFF.md)**（现状、下一步、检查清单）
 - 阶段与待办：[docs/handoff-fullrun-api.md](docs/handoff-fullrun-api.md)
 - **二次开发指南：[agent.md](agent.md)**（架构、代码地图、新增一屏步骤、已知坑）
 - 测试：`tools/SeqTest`（147 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`

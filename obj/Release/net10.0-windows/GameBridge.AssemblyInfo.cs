@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("GameBridge")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+44b51dcf64c5aec0fb9e1f73effef28b43ca54e7")]
 [assembly: System.Reflection.AssemblyProductAttribute("GameBridge")]
 [assembly: System.Reflection.AssemblyTitleAttribute("GameBridge")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

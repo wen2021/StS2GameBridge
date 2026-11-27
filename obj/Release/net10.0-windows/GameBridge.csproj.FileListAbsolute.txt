@@ -33,3 +33,4 @@ D:\makemod\sthes2\tools\GameBridge\bin\Release\net10.0-windows\System.ClientMode
 D:\makemod\sthes2\tools\GameBridge\bin\Release\net10.0-windows\System.Memory.Data.dll
 D:\makemod\sthes2\tools\GameBridge\obj\Release\net10.0-windows\GameBridge.csproj.AssemblyReference.cache
 D:\makemod\sthes2\tools\GameBridge\obj\Release\net10.0-windows\GameBridge.csproj.Up2Date
+D:\makemod\sthes2\tools\GameBridge\obj\Release\net10.0-windows\GameBridge.sourcelink.json
