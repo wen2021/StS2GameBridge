@@ -305,13 +305,13 @@ GameBridge/
   GameWindow.cs            窗口查找/客户区/AttachThreadInput 切前台
 ```
 
-- 对象图地图：[docs/state-map.md](../../docs/state-map.md)（字段名全部 IL 核实）
-- ClrMD 附加验证：[docs/clrmd-poc.md](../../docs/clrmd-poc.md)
-- 原生坐标标定：[docs/native-coords.md](../../docs/native-coords.md)（Godot 4.5.1 偏移表 + 验证截图）
-- 卡牌目录报告：[docs/card-catalog.md](../../docs/card-catalog.md)
-- API 契约：[docs/bridge-state-api.md](../../docs/bridge-state-api.md)
-- 阶段与待办：[docs/handoff-fullrun-api.md](../../docs/handoff-fullrun-api.md)
-- **二次开发指南：[agent.md](../../agent.md)**（架构、代码地图、新增一屏步骤、已知坑）
+- 对象图地图：[docs/state-map.md](docs/state-map.md)（字段名全部 IL 核实）
+- ClrMD 附加验证：[docs/clrmd-poc.md](docs/clrmd-poc.md)
+- 原生坐标标定：[docs/native-coords.md](docs/native-coords.md)（Godot 4.5.1 偏移表 + 验证截图）
+- 卡牌目录报告：[docs/card-catalog.md](docs/card-catalog.md)
+- API 契约：[docs/bridge-state-api.md](docs/bridge-state-api.md)
+- 阶段与待办：[docs/handoff-fullrun-api.md](docs/handoff-fullrun-api.md)
+- **二次开发指南：[agent.md](agent.md)**（架构、代码地图、新增一屏步骤、已知坑）
 - 测试：`tools/SeqTest`（143 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
 
 ## 运行日志
@@ -349,6 +349,6 @@ CLI 非 `serve` 命令只写文件、不回显，保证 stdout 只有结果 JSON
 
 ## 下一步
 
-见 [docs/handoff-fullrun-api.md](../../docs/handoff-fullrun-api.md) 的「待办 TODO（T1–T9）」：P5 全流程冒烟、
+见 [docs/handoff-fullrun-api.md](docs/handoff-fullrun-api.md) 的「待办 TODO（T1–T9）」：P5 全流程冒烟、
 `relic_select`/`game_over` 活体验证、指向药水端到端复验、只读视图、`accept-rewards`（OPT-3）、稳定性回归。
-二次开发从 [agent.md](../../agent.md) 开始。
+二次开发从 [agent.md](agent.md) 开始。
