@@ -1,0 +1,499 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+
+namespace GameBridge;
+
+/// <summary>
+/// 本地 HTTP 接口层：把游戏操作暴露成 JSON 接口。
+/// 只用 TcpListener 手写最小 HTTP/1.1，避免 HttpListener 的 URL ACL 限制（普通用户即可监听 127.0.0.1）。
+///
+/// 路由：
+///   GET  /                     接口清单
+///   GET  /api/status           窗口/进程状态
+///   POST /api/capture          截屏（客户区），返回 PNG 路径
+///   POST /api/input/key        {"key":"E","times":1,"holdMs":35}
+///   POST /api/input/hold       {"key":"Space","ms":800}
+///   POST /api/input/click      {"x":100,"y":200,"button":"left","clicks":1}
+///   POST /api/input/move       {"x":100,"y":200}
+///   POST /api/action/select    {"index":0}
+///   POST /api/action/release   {}
+///   POST /api/action/target    {"steps":1}
+///   POST /api/action/play      {"index":0,"target":0}
+///   POST /api/action/endturn   {}
+///   POST /api/action/confirm | cancel | select | map   {}
+///   POST /api/action/keys      {"keys":["1","Down"],"gapMs":120}
+///   GET  /api/state            全量战斗快照（ClrMD 只读）
+///   GET  /api/enemies          敌人定位子集 {ok,enemies}
+///   POST /api/action/play-sequence  {"steps":[...],"stepDelayMs":450,"stopOnFail":true,"dryRun":false}
+/// </summary>
+public sealed class BridgeServer : IDisposable
+{
+    private readonly GameWindow _window;
+    private readonly InputSender _input;
+    private readonly GameActions _actions;
+    private readonly IStateReader _state;
+    private readonly SequencePlayer _sequence;
+    private readonly TcpListener _listener;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly JsonSerializerOptions _json = new()
+    {
+        WriteIndented = false,
+        // CombatSnapshot 等 record 属性是 PascalCase，契约要求 camelCase。
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+    private static readonly JsonSerializerOptions BodyJson = new() { PropertyNameCaseInsensitive = true };
+
+    public BridgeServer(GameWindow window, InputSender input, GameActions actions, IStateReader state, int port)
+    {
+        _window = window;
+        _input = input;
+        _actions = actions;
+        _state = state;
+        _sequence = new SequencePlayer(state, new GameActionsExecutor(actions, input, window));
+        _listener = new TcpListener(IPAddress.Loopback, port);
+        Port = port;
+    }
+
+    public int Port { get; }
+
+    public void Start()
+    {
+        _listener.Start();
+        BridgeLog.Write($"HTTP 接口已启动: http://127.0.0.1:{Port}/");
+        Task.Run(AcceptLoopAsync);
+    }
+
+    private async Task AcceptLoopAsync()
+    {
+        while (!_cts.IsCancellationRequested)
+        {
+            TcpClient client;
+            try
+            {
+                client = await _listener.AcceptTcpClientAsync(_cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (Exception e)
+            {
+                BridgeLog.Write("accept 失败: " + e.Message);
+                continue;
+            }
+
+            _ = Task.Run(() => HandleClientAsync(client));
+        }
+    }
+
+    private async Task HandleClientAsync(TcpClient client)
+    {
+        using (client)
+        using (var stream = client.GetStream())
+        {
+            try
+            {
+                var request = await ReadRequestAsync(stream);
+                if (request == null)
+                {
+                    return;
+                }
+
+                var (status, payload) = Dispatch(request);
+                var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, _json));
+                var header = $"HTTP/1.1 {status}\r\n" +
+                             "Content-Type: application/json; charset=utf-8\r\n" +
+                             $"Content-Length: {body.Length}\r\n" +
+                             "Connection: close\r\n\r\n";
+                var head = Encoding.ASCII.GetBytes(header);
+                await stream.WriteAsync(head);
+                await stream.WriteAsync(body);
+                await stream.FlushAsync();
+            }
+            catch (Exception e)
+            {
+                BridgeLog.Write("请求处理失败: " + e.Message);
+            }
+        }
+    }
+
+    private static async Task<HttpRequest?> ReadRequestAsync(NetworkStream stream)
+    {
+        var buffer = new MemoryStream();
+        var chunk = new byte[4096];
+
+        // 读取到 \r\n\r\n
+        while (true)
+        {
+            int n = await stream.ReadAsync(chunk);
+            if (n <= 0)
+            {
+                return null;
+            }
+
+            buffer.Write(chunk, 0, n);
+            var text = Encoding.ASCII.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+            int headerEnd = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+            if (headerEnd < 0)
+            {
+                if (buffer.Length > 64 * 1024)
+                {
+                    return null;
+                }
+                continue;
+            }
+
+            var headersText = text[..headerEnd];
+            var lines = headersText.Split("\r\n");
+            var parts = lines[0].Split(' ');
+            if (parts.Length < 2)
+            {
+                return null;
+            }
+
+            var request = new HttpRequest
+            {
+                Method = parts[0].ToUpperInvariant(),
+                Path = parts[1],
+            };
+
+            int contentLength = 0;
+            foreach (var line in lines.Skip(1))
+            {
+                int idx = line.IndexOf(':');
+                if (idx <= 0)
+                {
+                    continue;
+                }
+
+                var name = line[..idx].Trim();
+                var value = line[(idx + 1)..].Trim();
+                if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                {
+                    int.TryParse(value, out contentLength);
+                }
+            }
+
+            int bodyStart = Encoding.ASCII.GetByteCount(text[..(headerEnd + 4)]);
+            int bodyAvailable = (int)buffer.Length - bodyStart;
+            while (bodyAvailable < contentLength)
+            {
+                int n2 = await stream.ReadAsync(chunk);
+                if (n2 <= 0)
+                {
+                    break;
+                }
+                buffer.Write(chunk, 0, n2);
+                bodyAvailable = (int)buffer.Length - bodyStart;
+            }
+
+            if (contentLength > 0 && buffer.Length > bodyStart)
+            {
+                var raw = buffer.GetBuffer();
+                request.Body = Encoding.UTF8.GetString(raw, bodyStart, Math.Min(contentLength, (int)buffer.Length - bodyStart));
+            }
+
+            return request;
+        }
+    }
+
+    private (int Status, object Payload) Dispatch(HttpRequest request)
+    {
+        try
+        {
+            var path = request.Path;
+            int q = path.IndexOf('?');
+            if (q >= 0)
+            {
+                path = path[..q];
+            }
+
+            _window.Refresh();
+
+            switch (path)
+            {
+                case "/":
+                    return (200, new
+                    {
+                        ok = true,
+                        endpoints = new[]
+                        {
+                            "GET /api/status",
+                            "POST /api/focus",
+                            "POST /api/capture",
+                            "POST /api/input/key",
+                            "POST /api/input/hold",
+                            "POST /api/input/click",
+                            "POST /api/input/move",
+                            "POST /api/action/select",
+                            "POST /api/action/release",
+                            "POST /api/action/target",
+                            "POST /api/action/play",
+                            "POST /api/action/play-at",
+                            "POST /api/action/endturn",
+                            "POST /api/action/confirm",
+                            "POST /api/action/cancel",
+                            "POST /api/action/map",
+                            "POST /api/action/keys",
+                            "GET /api/state",
+                            "GET /api/enemies",
+                            "POST /api/action/play-sequence",
+                        },
+                    });
+
+                case "/api/status":
+                    return (200, new
+                    {
+                        ok = true,
+                        found = _window.Found,
+                        pid = _window.ProcessId,
+                        hwnd = _window.Handle.ToInt64(),
+                        title = _window.Title,
+                        client = new
+                        {
+                            x = _window.ClientRect.X,
+                            y = _window.ClientRect.Y,
+                            w = _window.ClientRect.Width,
+                            h = _window.ClientRect.Height,
+                        },
+                        foreground = _window.IsForeground(),
+                        dryRun = _input.DryRun,
+                    });
+
+                case "/api/capture":
+                {
+                    var args = ParseBody(request.Body);
+                    if (GetBool(args, "focus"))
+                    {
+                        _window.Focus();
+                        Thread.Sleep(150);
+                    }
+                    var file = GetString(args, "path") ?? Path.Combine(AppContext.BaseDirectory, "captures", $"shot-{DateTime.Now:HHmmss-fff}.png");
+                    var saved = ScreenCapture.CaptureToPng(_window, file);
+                    return (200, new { ok = true, file = saved });
+                }
+
+                case "/api/focus":
+                {
+                    bool ok = _window.Focus();
+                    return (200, new { ok, focused = _window.IsForeground() });
+                }
+
+                case "/api/input/key":
+                {
+                    var args = ParseBody(request.Body);
+                    var key = GetString(args, "key") ?? throw new ArgumentException("缺少 key");
+                    int times = GetInt(args, "times") ?? 1;
+                    int holdMs = GetInt(args, "holdMs") ?? 35;
+                    _input.PressKey(key, times, holdMs);
+                    return (200, new { ok = true, key, times, holdMs });
+                }
+
+                case "/api/input/hold":
+                {
+                    var args = ParseBody(request.Body);
+                    var key = GetString(args, "key") ?? throw new ArgumentException("缺少 key");
+                    int ms = GetInt(args, "ms") ?? 500;
+                    _input.HoldKey(key, ms);
+                    return (200, new { ok = true, key, ms });
+                }
+
+                case "/api/input/click":
+                {
+                    var args = ParseBody(request.Body);
+                    int x = GetInt(args, "x") ?? throw new ArgumentException("缺少 x");
+                    int y = GetInt(args, "y") ?? throw new ArgumentException("缺少 y");
+                    var button = GetString(args, "button") ?? "left";
+                    int clicks = GetInt(args, "clicks") ?? 1;
+                    _input.Click(x, y, button, clicks);
+                    return (200, new { ok = true, x, y, button, clicks });
+                }
+
+                case "/api/input/move":
+                {
+                    var args = ParseBody(request.Body);
+                    int x = GetInt(args, "x") ?? throw new ArgumentException("缺少 x");
+                    int y = GetInt(args, "y") ?? throw new ArgumentException("缺少 y");
+                    _input.MoveMouse(x, y);
+                    return (200, new { ok = true, x, y });
+                }
+
+                case "/api/action/select":
+                {
+                    var args = ParseBody(request.Body);
+                    int index = GetInt(args, "index") ?? throw new ArgumentException("缺少 index");
+                    _actions.SelectCard(index);
+                    return (200, new { ok = true, index });
+                }
+
+                case "/api/action/release":
+                    _actions.ReleaseCard();
+                    return (200, new { ok = true });
+
+                case "/api/action/target":
+                {
+                    var args = ParseBody(request.Body);
+                    int steps = GetInt(args, "steps") ?? 1;
+                    _actions.MoveTarget(steps);
+                    return (200, new { ok = true, steps });
+                }
+
+                case "/api/action/play":
+                {
+                    var args = ParseBody(request.Body);
+                    int index = GetInt(args, "index") ?? throw new ArgumentException("缺少 index");
+                    int target = GetInt(args, "target") ?? 0;
+                    int wait = GetInt(args, "waitMs") ?? 180;
+                    _actions.PlayCard(index, target, wait);
+                    return (200, new { ok = true, index, target });
+                }
+
+                case "/api/action/play-at":
+                {
+                    var args = ParseBody(request.Body);
+                    int index = GetInt(args, "index") ?? throw new ArgumentException("缺少 index");
+                    int x = GetInt(args, "x") ?? throw new ArgumentException("缺少 x");
+                    int y = GetInt(args, "y") ?? throw new ArgumentException("缺少 y");
+                    int wait = GetInt(args, "waitMs") ?? 450;
+                    _actions.PlayCardAt(index, x, y, wait);
+                    return (200, new { ok = true, index, x, y });
+                }
+
+                case "/api/action/endturn":
+                    _actions.EndTurn();
+                    return (200, new { ok = true });
+
+                case "/api/action/confirm":
+                    _actions.Confirm();
+                    return (200, new { ok = true });
+
+                case "/api/action/cancel":
+                    _actions.Cancel();
+                    return (200, new { ok = true });
+
+                case "/api/action/map":
+                    _actions.OpenMap();
+                    return (200, new { ok = true });
+
+                case "/api/action/keys":
+                {
+                    var args = ParseBody(request.Body);
+                    if (!args.TryGetValue("keys", out var raw) || raw.ValueKind != JsonValueKind.Array)
+                    {
+                        throw new ArgumentException("缺少 keys 数组");
+                    }
+
+                    var keys = raw.EnumerateArray().Select(e => e.GetString() ?? "").Where(k => k.Length > 0).ToList();
+                    int gap = GetInt(args, "gapMs") ?? 120;
+                    _actions.PressSequence(keys, gap);
+                    return (200, new { ok = true, keys, gapMs = gap });
+                }
+
+                case "/api/state":
+                    // 快照自带 ok/error；读取失败时 Ok=false，不返回半真半假数据。
+                    return (200, _state.Read());
+
+                case "/api/enemies":
+                {
+                    var snap = _state.Read();
+                    if (!snap.Ok)
+                    {
+                        return (200, new { ok = false, error = snap.Error ?? "state read failed" });
+                    }
+                    return (200, new { ok = true, enemies = snap.Enemies });
+                }
+
+                case "/api/action/play-sequence":
+                {
+                    if (string.IsNullOrWhiteSpace(request.Body))
+                    {
+                        throw new ArgumentException("缺少请求体 {steps:[...]}");
+                    }
+                    var seq = JsonSerializer.Deserialize<SequenceRequest>(request.Body, BodyJson)
+                              ?? throw new ArgumentException("请求体解析为空");
+                    return (200, _sequence.Play(seq));
+                }
+
+                default:
+                    return (404, new { ok = false, error = "unknown endpoint: " + path });
+            }
+        }
+        catch (Exception e)
+        {
+            return (400, new { ok = false, error = e.Message });
+        }
+    }
+
+    private static Dictionary<string, JsonElement> ParseBody(string? body)
+    {
+        var result = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return result;
+        }
+
+        using var doc = JsonDocument.Parse(body);
+        foreach (var prop in doc.RootElement.EnumerateObject())
+        {
+            result[prop.Name] = prop.Value.Clone();
+        }
+        return result;
+    }
+
+    private static string? GetString(Dictionary<string, JsonElement> args, string name)
+        => args.TryGetValue(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static int? GetInt(Dictionary<string, JsonElement> args, string name)
+    {
+        if (!args.TryGetValue(name, out var v))
+        {
+            return null;
+        }
+
+        return v.ValueKind switch
+        {
+            JsonValueKind.Number => v.GetInt32(),
+            JsonValueKind.String => int.TryParse(v.GetString(), out var n) ? n : null,
+            _ => null,
+        };
+    }
+
+    private static bool GetBool(Dictionary<string, JsonElement> args, string name)
+    {
+        if (!args.TryGetValue(name, out var v))
+        {
+            return false;
+        }
+
+        return v.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.String => bool.TryParse(v.GetString(), out var b) && b,
+            _ => false,
+        };
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        try
+        {
+            _listener.Stop();
+        }
+        catch
+        {
+            // 忽略。
+        }
+        _cts.Dispose();
+    }
+
+    private sealed class HttpRequest
+    {
+        public string Method { get; init; } = "GET";
+        public string Path { get; init; } = "/";
+        public string? Body { get; set; }
+    }
+}

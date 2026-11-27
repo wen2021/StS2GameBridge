@@ -1,0 +1,116 @@
+namespace GameBridge;
+
+/// <summary>
+/// 战斗快照契约（见 docs/bridge-state-api.md）。
+/// StateReader 实现产出这些记录；SequencePlayer 与 HTTP 层消费它们。
+/// 所有坐标为客户区像素；uid 为托管对象地址（进程内稳定，跨进程重启失效）。
+/// </summary>
+public sealed record CombatSnapshot
+{
+    public bool Ok { get; init; } = true;
+    public string? Error { get; init; }
+    public bool Attached { get; init; }
+    public bool InCombat { get; init; }
+    public int Turn { get; init; }
+    public bool PlayerTurn { get; init; }
+    /// <summary>玩家回合阶段：None=0 Start=1 AutoPrePlay=2 Play=3 AutoPostPlay=4 End=5。</summary>
+    public int Phase { get; init; }
+    public PlayerSnapshot? Player { get; init; }
+    public List<CardSnapshot> Hand { get; init; } = new();
+    public List<EnemySnapshot> Enemies { get; init; } = new();
+    public PileSnapshot Piles { get; init; } = new();
+}
+
+public sealed record PlayerSnapshot
+{
+    public int Hp { get; init; }
+    public int MaxHp { get; init; }
+    public int Block { get; init; }
+    public int Energy { get; init; }
+    public int MaxEnergy { get; init; }
+    public List<PowerSnapshot> Powers { get; init; } = new();
+}
+
+public sealed record PowerSnapshot
+{
+    public string Id { get; init; } = "";
+    public int Amount { get; init; }
+}
+
+public sealed record CardSnapshot
+{
+    /// <summary>当前手牌序号（0 基），对应数字键 slot+1。</summary>
+    public int Slot { get; init; }
+    /// <summary>托管对象地址，稳定实例 id。</summary>
+    public ulong Uid { get; init; }
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    /// <summary>印刷基础费用。</summary>
+    public int Cost { get; init; }
+    /// <summary>当前生效费用（_base + 本地修正重放；X 卡=当前能量）。</summary>
+    public int CurrentCost { get; init; }
+    public bool CostsX { get; init; }
+    /// <summary>enemy | none | all | self | ally（TargetType 映射）。</summary>
+    public string Target { get; init; } = "none";
+    /// <summary>attack | skill | power | status | curse | quest。</summary>
+    public string Type { get; init; } = "";
+    /// <summary>当前显示伤害（_previewValue，含 hook 修正的最近显示值）。</summary>
+    public int Damage { get; init; }
+    /// <summary>基础伤害（_baseValue）。</summary>
+    public int DamageBase { get; init; }
+    public int Block { get; init; }
+    public bool Upgraded { get; init; }
+    public List<string> Keywords { get; init; } = new();
+    public bool Playable { get; init; }
+    /// <summary>打出后变形目标卡 id（_transformIntoAfterPlay），无则 null。</summary>
+    public string? TransformsInto { get; init; }
+}
+
+public sealed record EnemySnapshot
+{
+    public int Slot { get; init; }
+    public ulong Uid { get; init; }
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public int Hp { get; init; }
+    public int MaxHp { get; init; }
+    public int Block { get; init; }
+    public bool Alive { get; init; }
+    public IntentSnapshot? Intent { get; init; }
+    public List<PowerSnapshot> Powers { get; init; } = new();
+    /// <summary>客户区坐标（可点击）；null=未解出，见 ScreenSource。</summary>
+    public ScreenPoint? Screen { get; init; }
+    /// <summary>native | layout | null。</summary>
+    public string? ScreenSource { get; init; }
+    /// <summary>战斗内目标 id（Creature.CombatId）。</summary>
+    public uint? CombatId { get; init; }
+}
+
+public sealed record ScreenPoint
+{
+    public int X { get; init; }
+    public int Y { get; init; }
+}
+
+public sealed record IntentSnapshot
+{
+    /// <summary>attack | multi-attack | defend | buff | debuff | heal | escape | summon | sleep | stun | status | death | unknown。</summary>
+    public string Type { get; init; } = "unknown";
+    /// <summary>基础伤害（闭包读取；动态委托读不到为 0）。</summary>
+    public int Value { get; init; }
+    public int Hits { get; init; } = 1;
+}
+
+public sealed record PileSnapshot
+{
+    public int Draw { get; init; }
+    public int Discard { get; init; }
+    public int Exhaust { get; init; }
+}
+
+/// <summary>状态读取器抽象：ClrMD 实现与（测试用）假实现都走这个接口。</summary>
+public interface IStateReader
+{
+    /// <summary>读一份快照。内部处理附加/重附加；失败返回 Ok=false。</summary>
+    CombatSnapshot Read();
+}

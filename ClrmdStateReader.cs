@@ -1,0 +1,810 @@
+using System.Diagnostics;
+using GameBridge.StateReading;
+using Microsoft.Diagnostics.Runtime;
+
+namespace GameBridge;
+
+/// <summary>
+/// ClrMD 只读战斗状态读取器（实现 <see cref="IStateReader"/>）。
+/// 懒附加游戏进程（suspend:false，不注入/不写内存/不挂起），按 docs/state-map.md §9
+/// 的静态根路径读战斗全量快照。缓存 runtime 与 ClrType/字段句柄；pid 变化或读失败时重附加。
+/// 对游戏全程只读。
+/// </summary>
+public sealed class ClrmdStateReader : IStateReader, IDisposable
+{
+    private const string CombatManagerType = "MegaCrit.Sts2.Core.Combat.CombatManager";
+    private const string LocalContextType = "MegaCrit.Sts2.Core.Context.LocalContext";
+    private const string NGameType = "MegaCrit.Sts2.Core.Nodes.NGame";
+    private const string DefaultGameDir = @"D:\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64";
+    private const string SymbolCacheDir = @"D:\makemod\sthes2\.symbolcache";
+
+    private readonly GameWindow _window;
+
+    private DataTarget? _dataTarget;
+    private ClrRuntime? _runtime;
+    private ClrReadHelper? _helper;
+    private ReadNativeMemory? _readNative;
+    private int _attachedPid;
+    private bool _disposed;
+
+    public ClrmdStateReader(GameWindow window)
+    {
+        _window = window ?? throw new ArgumentNullException(nameof(window));
+    }
+
+    /// <summary>读一份快照。内部处理附加/重附加与撕裂重读；失败返回 Ok=false。</summary>
+    public CombatSnapshot Read()
+    {
+        if (_disposed)
+            return Fail("reader disposed", attached: false);
+
+        try
+        {
+            EnsureAttached();
+        }
+        catch (Exception ex)
+        {
+            return Fail($"attach failed: {ex.Message}", attached: false);
+        }
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            try
+            {
+                _window.UpdateClientRect();
+                return ReadCore();
+            }
+            catch (TornReadException)
+            {
+                // 撕裂：同一附加下重读一次。
+                continue;
+            }
+            catch (Exception ex)
+            {
+                // 硬失败（对象失效/附加断开）：丢弃附加并重附加一次。
+                DisposeAttach();
+                if (attempt == 0)
+                {
+                    try
+                    {
+                        EnsureAttached();
+                    }
+                    catch (Exception ex2)
+                    {
+                        return Fail($"reattach failed: {ex2.Message}", attached: false);
+                    }
+                    continue;
+                }
+                return Fail($"read failed: {ex.Message}", attached: _helper is not null);
+            }
+        }
+
+        return Fail("torn read persisted after retry", attached: true);
+    }
+
+    private static CombatSnapshot Fail(string error, bool attached) => new()
+    {
+        Ok = false,
+        Error = error,
+        Attached = attached,
+        InCombat = false,
+    };
+
+    // ---- 附加管理 -----------------------------------------------------------
+
+    private void EnsureAttached()
+    {
+        int pid = _window.ProcessId;
+        if (pid == 0)
+        {
+            _window.Refresh();
+            pid = _window.ProcessId;
+        }
+        if (pid == 0)
+            throw new InvalidOperationException("game window/process not found");
+
+        if (_dataTarget is not null && _helper is not null && _attachedPid == pid)
+            return; // 复用已有附加（读失败会触发重附加）
+
+        DisposeAttach();
+
+        _dataTarget = DataTarget.AttachToProcess(pid, suspend: false, new DataTargetOptions
+        {
+            SymbolCachePath = SymbolCacheDir, // 符号/DAC 缓存放工作区，绝不写游戏目录
+        });
+        if (_dataTarget.ClrVersions.Length == 0)
+            throw new InvalidOperationException("no CLR found in target process");
+
+        ClrInfo ci = _dataTarget.ClrVersions[0];
+        ClrRuntime rt;
+        try
+        {
+            rt = ci.CreateRuntime(); // 自动 DAC（游戏自带 mscordaccore.dll）
+        }
+        catch
+        {
+            string dac = Path.Combine(GetGameDir(pid), "mscordaccore.dll");
+            rt = ci.CreateRuntime(dac); // 显式 DAC 回退（只读使用）
+        }
+        _runtime = rt;
+
+        ClrAppDomain domain = rt.AppDomains.Length > 0
+            ? rt.AppDomains[0]
+            : throw new InvalidOperationException("target has no AppDomain");
+        ClrModule? sts2 = null;
+        foreach (ClrModule m in domain.Modules)
+        {
+            if (m.Name?.EndsWith("sts2.dll", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                sts2 = m;
+                break;
+            }
+        }
+
+        _helper = new ClrReadHelper(rt, sts2);
+        _readNative = (address, buffer) => _dataTarget!.DataReader.Read(address, buffer) == buffer.Length;
+        _attachedPid = pid;
+    }
+
+    private static string GetGameDir(int pid)
+    {
+        try
+        {
+            using Process p = Process.GetProcessById(pid);
+            string? file = p.MainModule?.FileName;
+            if (!string.IsNullOrEmpty(file))
+                return Path.GetDirectoryName(file) ?? DefaultGameDir;
+        }
+        catch
+        {
+            // 进程可能刚好退出或拒绝访问 MainModule，回退到已知目录。
+        }
+        return DefaultGameDir;
+    }
+
+    private void DisposeAttach()
+    {
+        _helper = null;
+        _readNative = null;
+        _attachedPid = 0;
+        try { _runtime?.Dispose(); } catch { }
+        try { _dataTarget?.Dispose(); } catch { }
+        _runtime = null;
+        _dataTarget = null;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        DisposeAttach();
+    }
+
+    /// <summary>诊断：dump 本地玩家手牌每张卡的 _dynamicVars 字典原始 key 与 base/preview 值。</summary>
+    public string DiagnoseHand()
+    {
+        EnsureAttached();
+        ClrReadHelper h = _helper!;
+        var sb = new System.Text.StringBuilder();
+        ulong cm = h.ReadStaticObj(CombatManagerType, "<Instance>k__BackingField").Address;
+        ulong ts = h.ReadAddr(cm, "_turnState");
+        ulong cs = h.ReadAddr(ts, "<State>k__BackingField");
+        foreach (ulong c in h.ReadListAddrs(h.ReadAddr(cs, "_allies")))
+        {
+            ulong p = h.ReadAddr(c, "<Player>k__BackingField");
+            if (p == 0)
+                continue;
+            ulong pcs = h.ReadAddr(p, "<PlayerCombatState>k__BackingField");
+            var firstCards = h.ReadListAddrs(h.ReadAddr(h.ReadAddr(pcs, "<Hand>k__BackingField"), "_cards"));
+            if (firstCards.Count > 0)
+                sb.AppendLine("kwstruct: " + h.DumpHashSetStructure(h.ReadAddr(firstCards[0], "_keywords")));
+            foreach (string pileName in new[] { "Hand", "DrawPile", "DiscardPile" })
+            {
+                ulong pile = h.ReadAddr(pcs, $"<{pileName}>k__BackingField");
+                sb.AppendLine($"== {pileName} ==");
+                foreach (ulong card in h.ReadListAddrs(h.ReadAddr(pile, "_cards")))
+                {
+                    string id = ReadModelEntry(card);
+                    string typeShort = ShortTypeName(h.TypeOf(card));
+                    ulong kw = h.ReadAddr(card, "_keywords");
+                    string kwDump = kw == 0 ? "<null>" : string.Join(",", h.ReadHashSetIntValues(kw));
+                    int kwCount = kw == 0 ? -1 : h.ReadInt(kw, "_count");
+                    sb.AppendLine($"card {id} ({typeShort}) _keywords=0x{kw:x} _count={kwCount} values=[{kwDump}]");
+                    ulong dv = h.ReadAddr(card, "_dynamicVars");
+                    if (dv == 0)
+                        continue;
+                    ulong vars = h.ReadAddr(dv, "_vars");
+                    foreach ((string key, ulong val) in h.DumpDict(vars))
+                    {
+                        decimal b = h.ReadDecimal(val, "_baseValue");
+                        decimal pv = h.ReadDecimal(val, "_previewValue");
+                        sb.AppendLine($"    [\"{key}\"] base={b} preview={pv}");
+                    }
+                }
+            }
+            break;
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>诊断：dump 敌人 Creature 地址 → NCreature.NativePtr 映射，验证坐标接线。</summary>
+    public string DiagnoseNodes()
+    {
+        EnsureAttached();
+        ClrReadHelper h = _helper!;
+        var sb = new System.Text.StringBuilder();
+        Dictionary<ulong, ulong> map = BuildCreatureNodeMap();
+        sb.AppendLine($"creatureNodes mapped: {map.Count}");
+        ulong cm = h.ReadStaticObj(CombatManagerType, "<Instance>k__BackingField").Address;
+        ulong cs = h.ReadAddr(h.ReadAddr(cm, "_turnState"), "<State>k__BackingField");
+        foreach (ulong e in h.ReadListAddrs(h.ReadAddr(cs, "_enemies")))
+        {
+            string id = ReadModelEntry(h.ReadAddr(e, "<Monster>k__BackingField"));
+            map.TryGetValue(e, out ulong np);
+            sb.AppendLine($"enemy {id} creature=0x{e:x} nativePtr=0x{np:x}");
+        }
+        GameWindow.Rect rect = _window.ClientRect;
+        sb.AppendLine($"clientRect={rect.Width}x{rect.Height}");
+        return sb.ToString();
+    }
+
+    // ---- 快照主流程（state-map §9）------------------------------------------
+
+    private CombatSnapshot ReadCore()
+    {
+        ClrReadHelper h = _helper!;
+
+        ulong cm = h.ReadStaticObj(CombatManagerType, "<Instance>k__BackingField").Address;
+        if (cm == 0)
+            return NotInCombat();
+        ulong ts = h.ReadAddr(cm, "_turnState");
+        if (ts == 0)
+            return NotInCombat();
+        if (!h.ReadBool(ts, "<IsInProgress>k__BackingField"))
+            return NotInCombat();
+        ulong cs = h.ReadAddr(ts, "<State>k__BackingField");
+        if (cs == 0)
+            return NotInCombat();
+
+        int round = h.ReadInt(cs, "<RoundNumber>k__BackingField");
+        int side = h.ReadInt(cs, "<CurrentSide>k__BackingField");
+
+        // 本地玩家：LocalContext.NetId 匹配 _allies 中 Player.NetId。
+        ulong? myNetId = h.ReadStaticNullableULong(LocalContextType, "<NetId>k__BackingField");
+        List<ulong> allies = h.ReadListAddrs(h.ReadAddr(cs, "_allies"));
+        ulong meCreature = 0, playerAddr = 0;
+        foreach (ulong c in allies)
+        {
+            ulong p = h.ReadAddr(c, "<Player>k__BackingField");
+            if (p == 0)
+                continue;
+            if (meCreature == 0)
+            {
+                meCreature = c;
+                playerAddr = p;
+            }
+            if (myNetId.HasValue && h.ReadULong(p, "<NetId>k__BackingField") == myNetId.Value)
+            {
+                meCreature = c;
+                playerAddr = p;
+                break;
+            }
+        }
+
+        int energy = 0, maxEnergy = 0, phase = 0;
+        int pHp = 0, pMaxHp = 0, pBlock = 0;
+        var playerPowers = new List<PowerSnapshot>();
+        var hand = new List<CardSnapshot>();
+        PileSnapshot piles = new();
+
+        if (playerAddr != 0)
+        {
+            maxEnergy = h.ReadInt(playerAddr, "<MaxEnergy>k__BackingField");
+            pHp = h.ReadInt(meCreature, "_currentHp");
+            pMaxHp = h.ReadInt(meCreature, "_maxHp");
+            pBlock = h.ReadInt(meCreature, "_block");
+            playerPowers = ReadPowers(meCreature);
+
+            ulong pcs = h.ReadAddr(playerAddr, "<PlayerCombatState>k__BackingField");
+            if (pcs != 0)
+            {
+                energy = h.ReadInt(pcs, "_energy");
+                phase = h.ReadInt(pcs, "_phase");
+
+                ulong handPile = h.ReadAddr(pcs, "<Hand>k__BackingField");
+                List<ulong> cards = h.ReadListAddrs(h.ReadAddr(handPile, "_cards"));
+                for (int i = 0; i < cards.Count; i++)
+                    hand.Add(ReadCard(cards[i], i, energy, phase, meCreature));
+
+                piles = new PileSnapshot
+                {
+                    Draw = h.ReadListCount(h.ReadAddr(h.ReadAddr(pcs, "<DrawPile>k__BackingField"), "_cards")),
+                    Discard = h.ReadListCount(h.ReadAddr(h.ReadAddr(pcs, "<DiscardPile>k__BackingField"), "_cards")),
+                    Exhaust = h.ReadListCount(h.ReadAddr(h.ReadAddr(pcs, "<ExhaustPile>k__BackingField"), "_cards")),
+                };
+            }
+        }
+
+        // 敌人 + 坐标（UI 链 → NativePtr → NativePositions）。
+        Dictionary<ulong, ulong> nodeMap = BuildCreatureNodeMap();
+        var enemies = new List<EnemySnapshot>();
+        List<ulong> enemyAddrs = h.ReadListAddrs(h.ReadAddr(cs, "_enemies"));
+        for (int i = 0; i < enemyAddrs.Count; i++)
+            enemies.Add(ReadEnemy(enemyAddrs[i], i, nodeMap));
+
+        PlayerSnapshot? player = playerAddr != 0
+            ? new PlayerSnapshot
+            {
+                Hp = pHp,
+                MaxHp = pMaxHp,
+                Block = pBlock,
+                Energy = energy,
+                MaxEnergy = maxEnergy,
+                Powers = playerPowers,
+            }
+            : null;
+
+        return new CombatSnapshot
+        {
+            Ok = true,
+            Attached = true,
+            InCombat = true,
+            Turn = round,
+            PlayerTurn = side == 1,
+            Phase = phase,
+            Player = player,
+            Hand = hand,
+            Enemies = enemies,
+            Piles = piles,
+        };
+    }
+
+    private static CombatSnapshot NotInCombat() => new()
+    {
+        Ok = true,
+        Attached = true,
+        InCombat = false,
+    };
+
+    // ---- 卡牌 ---------------------------------------------------------------
+
+    private CardSnapshot ReadCard(ulong cardAddr, int slot, int energy, int phase, ulong myCreature)
+    {
+        ClrReadHelper h = _helper!;
+        string id = ReadModelEntry(cardAddr);
+        string typeShort = ShortTypeName(h.TypeOf(cardAddr));
+        bool catalogHit = CardCatalog.TryGet(typeShort, out CardInfo cat);
+
+        // 费用：_energyCost 懒创建，可能 null。
+        ulong ec = h.ReadAddr(cardAddr, "_energyCost");
+        int cost, currentCost;
+        bool costsX = false;
+        if (ec != 0)
+        {
+            cost = h.ReadInt(ec, "<Canonical>k__BackingField");
+            int baseCost = h.ReadInt(ec, "_base");
+            costsX = h.ReadBool(ec, "<CostsX>k__BackingField");
+            if (costsX)
+            {
+                currentCost = energy; // X 卡实际花费 = 当前能量
+            }
+            else if (baseCost < 0)
+            {
+                currentCost = baseCost; // 负基础费直接返回（§4.3）
+            }
+            else
+            {
+                int c = baseCost;
+                foreach (ulong m in h.ReadListAddrs(h.ReadAddr(ec, "_localModifiers")))
+                {
+                    int amount = h.ReadInt(m, "<Amount>k__BackingField");
+                    int mtype = h.ReadInt(m, "<Type>k__BackingField");
+                    bool reduceOnly = h.ReadBool(m, "<IsReduceOnly>k__BackingField");
+                    c = mtype switch
+                    {
+                        1 => reduceOnly ? Math.Min(c, amount) : amount,          // Absolute
+                        2 => reduceOnly ? Math.Min(c, c + amount) : c + amount,  // Relative
+                        _ => c,
+                    };
+                }
+                currentCost = Math.Max(0, c); // 全局 hook 无缓存字段，略（见报告）
+            }
+        }
+        else
+        {
+            cost = catalogHit ? cat.CanonicalCost : 0;
+            currentCost = cost;
+        }
+
+        // 伤害/格挡：_dynamicVars._vars["Damage"/"Block"] 的 decimal。
+        int damage = 0, damageBase = 0, block = 0;
+        ulong dv = h.ReadAddr(cardAddr, "_dynamicVars");
+        if (dv != 0)
+        {
+            ulong vars = h.ReadAddr(dv, "_vars");
+            ulong dmgVar = h.FindDictValueAddr(vars, "Damage");
+            if (dmgVar == 0)
+                dmgVar = h.FindDictValueAddr(vars, "CalculatedDamage");
+            if (dmgVar != 0)
+            {
+                damageBase = (int)h.ReadDecimal(dmgVar, "_baseValue");
+                damage = (int)h.ReadDecimal(dmgVar, "_previewValue");
+            }
+            ulong blkVar = h.FindDictValueAddr(vars, "Block");
+            if (blkVar == 0)
+                blkVar = h.FindDictValueAddr(vars, "CalculatedBlock");
+            if (blkVar != 0)
+                block = (int)h.ReadDecimal(blkVar, "_previewValue");
+        }
+
+        bool upgraded = h.ReadInt(cardAddr, "_currentUpgradeLevel") > 0;
+        List<string> keywords = ReadKeywords(cardAddr, catalogHit ? cat.Keywords : null);
+
+        // TargetType/Type：优先背衬字段，目录命中则覆盖；3 张条件卡运行时判定。
+        int tt = h.ReadInt(cardAddr, "<TargetType>k__BackingField");
+        int ct = h.ReadInt(cardAddr, "<Type>k__BackingField");
+        if (catalogHit)
+        {
+            tt = cat.TargetType;
+            ct = cat.CardType;
+        }
+        switch (typeShort)
+        {
+            case "Shiv":
+            {
+                ulong ownerCreature = OwnerCreature(cardAddr, myCreature);
+                tt = HasPowerEntry(ownerCreature, "FAN_OF_KNIVES", "FanOfKnivesPower") ? 3 : 2;
+                break;
+            }
+            case "SovereignBlade":
+            {
+                ulong ownerCreature = OwnerCreature(cardAddr, myCreature);
+                tt = HasPowerEntry(ownerCreature, "SEEKING_EDGE", "SeekingEdgePower") ? 3 : 2;
+                break;
+            }
+            case "MadScience":
+            {
+                int tinker = h.ReadInt(cardAddr, "_tinkerTimeType"); // CardType 枚举
+                ct = tinker;
+                tt = tinker == 1 ? 2 : 1; // Attack→AnyEnemy，否则 Self
+                break;
+            }
+        }
+
+        bool playable = currentCost <= energy && !keywords.Contains("unplayable") && phase == 3;
+
+        string? transforms = null;
+        ulong tAddr = h.ReadAddr(cardAddr, "_transformIntoAfterPlay");
+        if (tAddr != 0)
+            transforms = ReadModelEntry(tAddr);
+
+        return new CardSnapshot
+        {
+            Slot = slot,
+            Uid = cardAddr,
+            Id = id,
+            Name = id, // 本地化表后续再做
+            Cost = cost,
+            CurrentCost = currentCost,
+            CostsX = costsX,
+            Target = MapTarget(tt),
+            Type = MapCardType(ct),
+            Damage = damage,
+            DamageBase = damageBase,
+            Block = block,
+            Upgraded = upgraded,
+            Keywords = keywords,
+            Playable = playable,
+            TransformsInto = transforms,
+        };
+    }
+
+    private ulong OwnerCreature(ulong cardAddr, ulong fallback)
+    {
+        ClrReadHelper h = _helper!;
+        ulong owner = h.ReadAddr(cardAddr, "_owner");
+        if (owner != 0)
+        {
+            ulong creature = h.ReadAddr(owner, "<Creature>k__BackingField");
+            if (creature != 0)
+                return creature;
+        }
+        return fallback;
+    }
+
+    private List<string> ReadKeywords(ulong cardAddr, int[]? catalogKeywords)
+    {
+        ClrReadHelper h = _helper!;
+        var set = new HashSet<int>();
+        ulong kw = h.ReadAddr(cardAddr, "_keywords");
+        if (kw != 0)
+        {
+            foreach (int v in h.ReadHashSetIntValues(kw))
+                set.Add(v);
+            foreach (int v in h.ReadHashSetIntValues(h.ReadAddr(cardAddr, "_keywordsAddedFromOutside")))
+                set.Add(v);
+            foreach (int v in h.ReadHashSetIntValues(h.ReadAddr(cardAddr, "_keywordsRemovedFromOutside")))
+                set.Remove(v);
+        }
+        else if (catalogKeywords is not null)
+        {
+            foreach (int v in catalogKeywords)
+                set.Add(v);
+        }
+
+        var result = new List<string>();
+        foreach (int v in set.OrderBy(x => x))
+            if (KeywordNames.TryGetValue(v, out string? name))
+                result.Add(name);
+        return result;
+    }
+
+    private bool HasPowerEntry(ulong creatureAddr, string entrySubstr, string typeNameSubstr)
+    {
+        if (creatureAddr == 0)
+            return false;
+        ClrReadHelper h = _helper!;
+        foreach (ulong p in h.ReadListAddrs(h.ReadAddr(creatureAddr, "_powers")))
+        {
+            string entry = ReadModelEntry(p);
+            if (entry.Contains(entrySubstr, StringComparison.Ordinal))
+                return true;
+            string tn = h.TypeOf(p)?.Name ?? "";
+            if (tn.Contains(typeNameSubstr, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    // ---- 敌人 / 意图 --------------------------------------------------------
+
+    private EnemySnapshot ReadEnemy(ulong creatureAddr, int slot, Dictionary<ulong, ulong> nodeMap)
+    {
+        ClrReadHelper h = _helper!;
+        int hp = h.ReadInt(creatureAddr, "_currentHp");
+        int maxHp = h.ReadInt(creatureAddr, "_maxHp");
+        int block = h.ReadInt(creatureAddr, "_block");
+        ulong monster = h.ReadAddr(creatureAddr, "<Monster>k__BackingField");
+        string id = monster != 0 ? ReadModelEntry(monster) : "";
+        uint? combatId = h.ReadNullableUInt(creatureAddr, "<CombatId>k__BackingField");
+        List<PowerSnapshot> powers = ReadPowers(creatureAddr);
+        IntentSnapshot? intent = monster != 0 ? ReadIntent(monster) : null;
+
+        ScreenPoint? screen = null;
+        string? screenSource = null;
+        if (nodeMap.TryGetValue(creatureAddr, out ulong nativePtr) && nativePtr != 0 && _readNative is not null)
+        {
+            (float X, float Y)? center = NativePositions.TryGetCenter(nativePtr, _readNative);
+            if (center.HasValue)
+            {
+                GameWindow.Rect rect = _window.ClientRect;
+                if (!rect.IsEmpty)
+                {
+                    screen = new ScreenPoint
+                    {
+                        X = (int)Math.Round(center.Value.X * rect.Width / 1920.0),
+                        Y = (int)Math.Round(center.Value.Y * rect.Height / 1080.0),
+                    };
+                    screenSource = "native";
+                }
+            }
+        }
+
+        return new EnemySnapshot
+        {
+            Slot = slot,
+            Uid = creatureAddr,
+            Id = id,
+            Name = id,
+            Hp = hp,
+            MaxHp = maxHp,
+            Block = block,
+            Alive = hp > 0,
+            Intent = intent,
+            Powers = powers,
+            Screen = screen,
+            ScreenSource = screenSource,
+            CombatId = combatId,
+        };
+    }
+
+    private IntentSnapshot? ReadIntent(ulong monsterAddr)
+    {
+        ClrReadHelper h = _helper!;
+        ulong nextMove = h.ReadAddr(monsterAddr, "<NextMove>k__BackingField");
+        if (nextMove == 0)
+            return null;
+        ulong intentsAddr = h.ReadAddr(nextMove, "<Intents>k__BackingField");
+        List<ulong> intents = h.ReadObjectArrayAddrs(intentsAddr);
+        if (intents.Count == 0)
+            return null;
+
+        // 复合意图优先取攻击类，否则取第一个。
+        ulong chosen = 0;
+        foreach (ulong a in intents)
+        {
+            string sn = ShortTypeName(h.TypeOf(a));
+            if (sn is "SingleAttackIntent" or "MultiAttackIntent" or "DeathBlowIntent")
+            {
+                chosen = a;
+                break;
+            }
+        }
+        if (chosen == 0)
+            chosen = intents[0];
+
+        string typeShort = ShortTypeName(h.TypeOf(chosen));
+        string type = MapIntentType(typeShort);
+        int value = 0, hits = 1;
+        if (type is "attack" or "multi-attack" or "death")
+        {
+            value = ReadAttackDamage(chosen);
+            if (typeShort == "MultiAttackIntent")
+            {
+                hits = h.ReadInt(chosen, "_repeat");
+                if (hits <= 0)
+                    hits = 1; // 动态次数（_repeatCalc）读不到时兜底 1
+            }
+        }
+
+        return new IntentSnapshot { Type = type, Value = value, Hits = hits };
+    }
+
+    /// <summary>攻击基础伤害：DamageCalc 委托 → _target 闭包对象里的 int 字段 damage。</summary>
+    private int ReadAttackDamage(ulong intentAddr)
+    {
+        ClrReadHelper h = _helper!;
+        ulong calc = h.ReadAddr(intentAddr, "<DamageCalc>k__BackingField");
+        if (calc == 0)
+            return 0;
+        ulong closure = h.ReadAddr(calc, "_target");
+        if (closure == 0)
+            return 0;
+        ClrInstanceField? damageField = h.Field(h.TypeOf(closure), "damage");
+        if (damageField is not null && damageField.IsPrimitive)
+            return damageField.Read<int>(closure, interior: false);
+        return 0; // 动态委托闭包无 damage 字段 → 0（保留意图类型）
+    }
+
+    private List<PowerSnapshot> ReadPowers(ulong creatureAddr)
+    {
+        ClrReadHelper h = _helper!;
+        var list = new List<PowerSnapshot>();
+        foreach (ulong p in h.ReadListAddrs(h.ReadAddr(creatureAddr, "_powers")))
+        {
+            list.Add(new PowerSnapshot
+            {
+                Id = ReadModelEntry(p),
+                Amount = h.ReadInt(p, "_amount"),
+            });
+        }
+        return list;
+    }
+
+    // ---- 敌人节点坐标（UI 链 §6.1）------------------------------------------
+
+    /// <summary>沿 NGame→NRun→NCombatRoom._creatureNodes 建 Creature地址→NativePtr 映射。</summary>
+    private Dictionary<ulong, ulong> BuildCreatureNodeMap()
+    {
+        var map = new Dictionary<ulong, ulong>();
+        ClrReadHelper h = _helper!;
+        ulong ngame = h.ReadStaticObj(NGameType, "<Instance>k__BackingField").Address;
+        if (ngame == 0)
+            return map;
+        ulong rootContainer = h.ReadAddr(ngame, "<RootSceneContainer>k__BackingField");
+        if (rootContainer == 0)
+            return map;
+        ulong nrun = h.ReadAddr(rootContainer, "_currentScene");
+        if (nrun == 0)
+            return map;
+        ulong roomContainer = h.ReadAddr(nrun, "_roomContainer");
+        if (roomContainer == 0)
+            return map;
+        ulong room = h.ReadAddr(roomContainer, "_currentScene");
+        if (room == 0)
+            return map;
+
+        string roomType = h.TypeOf(room)?.Name ?? "";
+        if (roomType.Contains("NEventRoom", StringComparison.Ordinal))
+        {
+            // 事件内嵌战斗：走 EmbeddedCombatRoom。
+            room = h.ReadAddr(room, "<EmbeddedCombatRoom>k__BackingField");
+            if (room == 0)
+                return map;
+            roomType = h.TypeOf(room)?.Name ?? "";
+        }
+        if (!roomType.Contains("NCombatRoom", StringComparison.Ordinal))
+            return map;
+
+        foreach (ulong node in h.ReadListAddrs(h.ReadAddr(room, "_creatureNodes")))
+        {
+            ulong entity = h.ReadAddr(node, "<Entity>k__BackingField");
+            if (entity == 0)
+                continue;
+            ClrInstanceField? npField = h.Field(h.TypeOf(node), "NativePtr");
+            // NativePtr 是 internal nint（x64 下 8 字节），按 ulong 读原始指针值。
+            ulong nativePtr = npField is null ? 0 : npField.Read<ulong>(node, interior: false);
+            map[entity] = nativePtr;
+        }
+        return map;
+    }
+
+    // ---- 小工具 -------------------------------------------------------------
+
+    private string ReadModelEntry(ulong modelAddr)
+    {
+        if (modelAddr == 0)
+            return "";
+        ClrReadHelper h = _helper!;
+        ulong idAddr = h.ReadAddr(modelAddr, "<Id>k__BackingField");
+        if (idAddr == 0)
+            return "";
+        return h.ReadStr(idAddr, "<Entry>k__BackingField") ?? "";
+    }
+
+    private static string ShortTypeName(ClrType? t)
+    {
+        string? n = t?.Name;
+        if (string.IsNullOrEmpty(n))
+            return "";
+        int plus = n.LastIndexOf('+');
+        if (plus >= 0)
+            n = n[(plus + 1)..];
+        int dot = n.LastIndexOf('.');
+        if (dot >= 0)
+            n = n[(dot + 1)..];
+        return n;
+    }
+
+    private static string MapTarget(int targetType) => targetType switch
+    {
+        1 => "self",
+        2 => "enemy",
+        3 => "all",
+        5 or 6 => "ally",
+        7 => "all",
+        9 => "ally",
+        _ => "none", // None=0, RandomEnemy=4(自动), TargetedNoCreature=8
+    };
+
+    private static string MapCardType(int cardType) => cardType switch
+    {
+        1 => "attack",
+        2 => "skill",
+        3 => "power",
+        4 => "status",
+        5 => "curse",
+        6 => "quest",
+        _ => "",
+    };
+
+    private static string MapIntentType(string shortName) => shortName switch
+    {
+        "SingleAttackIntent" => "attack",
+        "MultiAttackIntent" => "multi-attack",
+        "DefendIntent" => "defend",
+        "BuffIntent" => "buff",
+        "DebuffIntent" => "debuff",
+        "CardDebuffIntent" => "debuff",
+        "DeathBlowIntent" => "death",
+        "EscapeIntent" => "escape",
+        "HealIntent" => "heal",
+        "SleepIntent" => "sleep",
+        "StatusIntent" => "status",
+        "StunIntent" => "stun",
+        "SummonIntent" => "summon",
+        _ => "unknown", // HiddenIntent / UnknownIntent / 其它
+    };
+
+    private static readonly Dictionary<int, string> KeywordNames = new()
+    {
+        [1] = "exhaust",
+        [2] = "ethereal",
+        [3] = "innate",
+        [4] = "unplayable",
+        [5] = "retain",
+        [6] = "sly",
+        [7] = "eternal",
+    };
+}
