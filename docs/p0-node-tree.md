@@ -3,7 +3,7 @@
 - 目标：Slay the Spire 2 **v0.114.0**（Godot **4.5.1 mono** 导出，x86_64），活体 **pid=38960**，客户区 **1361×764**（live `GetClientRect`）。
 - 当前屏幕：**局内事件屏**（Neow "Ancient" 事件）。`RunState` 非 null，`_currentRooms[0]=EventRoom`，`NRun._roomContainer._currentScene=NEventRoom`，`CombatManager._turnState=null`（`inCombat=False`）。玩家 IRONCLAD 80/80，gold=99，relics=1，deck=10。
 - 方法：ClrMD 4.2 **被动附加**（`suspend:false`）拿托管 `NativePtr` → `ReadProcessMemory` 读原生 Godot 节点树。**全程只读，零输入**：无 focus/click/key、无截屏、未运行 `mark`。运行前后 `Get-Process` `Responding=True`、`StartTime=2026-11-27 12:34:38` 不变。
-- 偏移来源：`docs/native-coords.md`（仅对 Godot 4.5.1 mono x86_64 有效）。复用 `tools/GameBridge/NativePositions.cs`（只读引用，未改）。
+- 偏移来源：`docs/native-coords.md`（仅对 Godot 4.5.1 mono x86_64 有效）。复用 `tools/GameBridge/src/Native/NativePositions.cs`（只读引用，未改）。
 - 交付：泛化后的 `tools/NativeProbe/Program.cs`（tree/name/dump 任意屏幕）+ 本报告。日志：`tools/NativeProbe/p0-tree-{room,ngame,run,topbar,topbar4,room8}.log`。
 
 > 原生偏移只对 **Godot 4.5.1 mono x86_64** 标定；换版本需重标定。类型推断（Control/Node2D）是按偏移合理性的**启发式**，非托管类型确证。

@@ -608,14 +608,14 @@ lead 抽查已通过：ActiveScreenContext.GetCurrentScreen（L41）、RunManage
 
 | 实现 | 文档 |
 |---|---|
-| `tools/GameBridge/ClrmdStateReader.Run.cs`：D1~D10 判别 + run 元信息/玩家/房间/奖励/选卡/局终负载 | `docs/p0-screen-machine.md §13`（偏差表 P1-1~P1-6） |
-| `tools/GameBridge/RunSnapshot.cs`：契约记录类型 | `docs/bridge-state-api.md §6` |
-| `tools/GameBridge/NativeUi.cs`：托管节点→NativePtr→Hitbox 后代/最大可见后代的客户区中心 | `docs/p0-screen-machine.md §13.2 P1-4` |
-| `tools/GameBridge/RunActions.cs`：pick-reward / skip-rewards / pick-card-reward（重读定位+重读验证） | `docs/bridge-state-api.md §7` |
+| `tools/GameBridge/src/Reading/ClrmdStateReader.Run.cs`：D1~D10 判别 + run 元信息/玩家/房间/奖励/选卡/局终负载 | `docs/p0-screen-machine.md §13`（偏差表 P1-1~P1-6） |
+| `tools/GameBridge/src/Contracts/RunSnapshot.cs`：契约记录类型 | `docs/bridge-state-api.md §6` |
+| `tools/GameBridge/src/Native/NativeUi.cs`：托管节点→NativePtr→Hitbox 后代/最大可见后代的客户区中心 | `docs/p0-screen-machine.md §13.2 P1-4` |
+| `tools/GameBridge/src/Actions/RunActions.cs`：pick-reward / skip-rewards / pick-card-reward（重读定位+重读验证） | `docs/bridge-state-api.md §7` |
 
 实测链路：event → map → combat → combat_post → rewards（金+卡）→ 点金（gold 99→117）→ 点卡（card_reward，选 TREMBLE，deck 10→11）→ proceed → map。
 修正两条勘察结论：netMode 运行时短名带 `GameService` 后缀；奖励**全领完后栈已空但屏幕仍 rewards**，proceed 取 `NRewardsScreen._proceedButton`。
 
-**决策层分层（P1 收尾）**：`ObserveView.cs`（`/api/observe`：phase + 语义 option id，剥掉坐标/按钮）+
-`DecisionActions.cs`（`/api/act {"id":...}`），`/api/run` 保留为执行层/调试视图。
+**决策层分层（P1 收尾）**：`src/Actions/ObserveView.cs`（`/api/observe`：phase + 语义 option id，剥掉坐标/按钮）+
+`src/Actions/DecisionActions.cs`（`/api/act {"id":...}`），`/api/run` 保留为执行层/调试视图。
 契约见 `docs/bridge-state-api.md §8/§9`；决策代码不看 `screen`/坐标/`NXxx`，只看 `phase`+`options[].id`+`waiting`。

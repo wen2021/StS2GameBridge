@@ -3,7 +3,7 @@
 - 目标：Slay the Spire 2 **v0.114.0**（Godot **4.5.1 mono** 导出，.NET 9 自包含，x86_64），PID 18508。
 - 场景：战斗中，单个绿色蜥蜴敌人 **Nibbit** 46/46，位于画面右侧。
 - 方法：**经验标定**（ClrMD 4.2 只读活体附加拿托管 `NativePtr` → `ReadProcessMemory` 读原生内存 → 找 float 模式 → 截屏画十字闭环验证）。不猜偏移。
-- 交付：`tools/GameBridge/NativePositions.cs`（`TryGetCenter`）、`tools/NativeProbe/`（可复现探针）、本报告。
+- 交付：`tools/GameBridge/src/Native/NativePositions.cs`（`TryGetCenter`）、`tools/NativeProbe/`（可复现探针）、本报告。
 - 安全：全程只读。无注入、无 `WriteProcessMemory`、无挂起、**无键盘鼠标输入**。仅 `SetForegroundWindow`/截屏。运行前后 `Get-Process` `Responding=True`、`StartTime=2026-11-27 10:38:14` 不变。
 
 > 偏移仅对 **Godot 4.5.1 mono x86_64 导出** 标定；其它 Godot 版本/构建可能不同。
@@ -161,4 +161,4 @@ dotnet run --project D:\makemod\sthes2\tools\NativeProbe\NativeProbe.csproj -c R
 dotnet exec D:\makemod\sthes2\tools\NativeProbe\bin\Release\net10.0-windows\NativeProbe.dll 18508 "<gameDir>" mark
 # 标定/侦察模式：scan | dump | tree | name | verify
 ```
-探针以 `<Compile Include="..\GameBridge\NativePositions.cs">` 直接编译交付文件，**不构建 GameBridge**（避免与他人并行冲突）。日志：`tools/NativeProbe/{scan1,dump1,tree1,name1,verify2,run-final}.log`。
+探针以 `<Compile Include="..\GameBridge\src\Native\NativePositions.cs">` 直接编译交付文件，**不构建 GameBridge**（避免与他人并行冲突）。日志：`tools/NativeProbe/{scan1,dump1,tree1,name1,verify2,run-final}.log`。

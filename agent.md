@@ -53,17 +53,18 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 ## 3. 架构分层
 
 ```
-决策层   ObserveView.cs        快照 → phase + option id（无坐标、无 NXxx 名、无时序）
-动作层   DecisionActions.cs    id 解析 → ScreenActions / GameActions / RunActions / MapActions
-执行层   ScreenActions.cs      读快照→校验→点击→轮询重读→ok/unverified
-         GameActions.cs        战斗出牌/结束回合（uid 定位、回合纪律）
-         MapActions.cs         地图选点
-         RunActions.cs         奖励/跳过
-读取层   ClrmdStateReader.*.cs ReadRun/ReadMap/ReadCombat + 各屏 payload
-         ClrReadHelper.cs      字段读取（含 HashSet / 内联 struct）
-         NativeUi / NativePositions  Godot 原生节点 rect / global transform / 子节点
-输入层   InputSender.cs        SendInput（点击/滚轮/按键），要求前台
-契约     RunSnapshot.cs + ScreenPayloads.cs + ActionOutcome.cs
+决策层   src/Actions/ObserveView.cs        快照 → phase + option id（无坐标、无 NXxx 名、无时序）
+动作层   src/Actions/DecisionActions.cs    id 解析 → ScreenActions / GameActions / RunActions / MapActions
+执行层   src/Actions/ScreenActions.cs      读快照→校验→点击→轮询重读→ok/unverified
+         src/Actions/GameActions.cs        战斗出牌/结束回合（uid 定位、回合纪律）
+         src/Actions/MapActions.cs         地图选点
+         src/Actions/RunActions.cs         奖励/跳过
+读取层   src/Reading/ClrmdStateReader.*.cs ReadRun/ReadMap/ReadCombat + 各屏 payload
+         src/Reading/ClrReadHelper.cs      字段读取（含 HashSet / 内联 struct）
+         src/Native/NativeUi.cs + NativePositions.cs  Godot 原生节点 rect / global transform / 子节点
+输入层   src/Native/InputSender.cs        SendInput（点击/滚轮/按键），要求前台
+服务层   src/Server/BridgeServer.cs + BridgeLog.cs  HTTP 端点 + 全链路日志
+契约     src/Contracts/RunSnapshot.cs + ScreenPayloads.cs + ActionOutcome.cs
 ```
 
 **数据源原则（重要）**
@@ -77,20 +78,21 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 
 | 文件 | 职责 |
 | --- | --- |
-| `Program.cs` | CLI 命令分发（serve/run/observe/act/seq/run/click/key/...） |
-| `BridgeServer.cs` | HTTP 端点（`/api/state|enemies|run|map|observe|act|action/*`） |
-| `ClrmdStateReader.cs` | 战斗读取 + 原生坐标 + `BuildCreatureNodeMap` |
-| `ClrmdStateReader.Run.cs` | `ReadRun`（判屏、玩家、奖励、事件挂载、坐标工具 `TryNativeCenter`） |
-| `ClrmdStateReader.Screens.cs` | 商店/休息/宝箱/事件/选卡/药水槽/遗物/终局 payload |
-| `ClrmdStateReader.Map.cs` | 地图图结构（`_mapPointDictionary` + 原生矩形） |
-| `ClrReadHelper.cs` | ClrMD 读取原语（`ReadAddr/ReadInt/ReadBool/ReadListAddrs/ReadHashSetRefValues/ReadStructInt`） |
-| `NativeUi.cs` / `NativePositions.cs` | 原生节点 rect、global transform、children、`ToClient` 换算 |
-| `ObserveView.cs` | 快照 → 决策视图（phase 表、options/also、waiting 优先级） |
-| `DecisionActions.cs` | 语义 id 路由 + 解析（`card_select:` / `potion:` / `relic:` / `game_over:` …） |
-| `ScreenActions.cs` | 各屏动作实现（五重校验 + 轮询验证 + 指纹） |
-| `GameActions.cs` / `SequencePlayer.cs` | 战斗动作与批量序列（回合纪律在这里） |
-| `InputSender.cs` | SendInput 封装；`Wheel` 向下=负 `mouseData` |
-| `RunSnapshot.cs` / `ScreenPayloads.cs` | 输出契约（改字段要同步文档） |
+| `src/Program.cs` | CLI 命令分发（serve/run/observe/act/seq/run/click/key/...） |
+| `src/Server/BridgeServer.cs` | HTTP 端点（`/api/state|enemies|run|map|observe|act|action/*`） |
+| `src/Server/BridgeLog.cs` | 全链路日志（`[cli]/[http]/[act]/[seq]/[input]`，路径可用 `GAMEBRIDGE_LOG` 覆盖） |
+| `src/Reading/ClrmdStateReader.cs` | 战斗读取 + 原生坐标 + `BuildCreatureNodeMap` |
+| `src/Reading/ClrmdStateReader.Run.cs` | `ReadRun`（判屏、玩家、奖励、事件挂载、坐标工具 `TryNativeCenter`） |
+| `src/Reading/ClrmdStateReader.Screens.cs` | 商店/休息/宝箱/事件/选卡/药水槽/遗物/终局 payload |
+| `src/Reading/ClrmdStateReader.Map.cs` | 地图图结构（`_mapPointDictionary` + 原生矩形） |
+| `src/Reading/ClrReadHelper.cs` | ClrMD 读取原语（`ReadAddr/ReadInt/ReadBool/ReadListAddrs/ReadHashSetRefValues/ReadStructInt`） |
+| `src/Native/NativeUi.cs` / `NativePositions.cs` | 原生节点 rect、global transform、children、`ToClient` 换算 |
+| `src/Actions/ObserveView.cs` | 快照 → 决策视图（phase 表、options/also、waiting 优先级） |
+| `src/Actions/DecisionActions.cs` | 语义 id 路由 + 解析（`card_select:` / `potion:` / `relic:` / `game_over:` …） |
+| `src/Actions/ScreenActions.cs` | 各屏动作实现（五重校验 + 轮询验证 + 指纹） |
+| `src/Actions/GameActions.cs` / `SequencePlayer.cs` | 战斗动作与批量序列（回合纪律在这里） |
+| `src/Native/InputSender.cs` | SendInput 封装；`Wheel` 向下=负 `mouseData` |
+| `src/Contracts/RunSnapshot.cs` / `ScreenPayloads.cs` / `ActionOutcome.cs` | 输出契约（改字段要同步文档） |
 | `../SeqTest/Program.cs` | 假读器 + HTTP 断言（147 条） |
 
 ## 5. 核心约定

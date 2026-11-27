@@ -283,35 +283,49 @@ POST /api/act                          {"id":"map:0,2"} / {"id":"reward:gold:0"}
 
 ```
 GameBridge/
-  ClrmdStateReader.cs      ClrMD 只读快照（懒附加/重附加、字段缓存、撕裂重读）
-  ClrmdStateReader.Run.cs  /api/run：D1~D10 屏幕判别 + run 元信息/玩家/房间/奖励/选卡/局终负载
-  ClrmdStateReader.Screens.cs  事件/商店/休息/宝箱四屏读取（P3）
-  ClrmdStateReader.Map.cs  /api/map：整张有向图
-  RunSnapshot.cs           全流程快照契约 + IRunStateReader
-  ScreenPayloads.cs        各屏负载契约（Event/Shop/Rest/Treasure/CardSelect/Potion/RelicSelect/GameOver）
-  ObserveView.cs           /api/observe：快照 → 决策视图（phase + 语义 option id，剥掉坐标）
-  DecisionActions.cs       /api/act：语义 id → 执行层（校验相位/选项后调对应 Actions）
-  ScreenActions.cs         各屏语义动作（事件/商店/休息/宝箱/选卡/药水/遗物/终局；重读定位+重读验证）
-  ActionOutcome.cs         动作结果契约（ok/status/reason + 调试坐标）
-  NativeUi.cs              托管节点→NativePtr→矩形中心（Hitbox 后代兜底）
-  RunActions.cs            奖励屏选/跳过、选卡屏选卡（重读定位+重读验证）
-  StateReading/            底层读取助手（List/Dictionary/decimal/Nullable…）
-  NativePositions.cs       Godot 4.5.1 原生坐标（parent 链累加 + CenterPos/Hitbox）
-  CardCatalog.cs           726 张卡属性目录（v0.114.0 反编译生成）
-  SequencePlayer.cs        批量出牌（每步重读+验证）+ 生产执行适配器
-  CombatSnapshot.cs        快照契约记录 + IStateReader
-  BridgeServer.cs          手写 HTTP/1.1（127.0.0.1，免 URL ACL）
-  GameActions.cs           键位翻译（来自游戏 settings.save）
-  InputSender.cs           SendInput + 前台安全阀
-  GameWindow.cs            窗口查找/客户区/AttachThreadInput 切前台
+  GameBridge.csproj        可执行工程（net10.0-windows，唯一 csproj）
+  src/Program.cs           CLI 命令分发（serve/run/observe/act/seq/state/enemies/...）
+  src/Contracts/           对外契约（改字段要同步 docs/bridge-state-api.md 与断言）
+    RunSnapshot.cs         全流程快照契约 + IRunStateReader
+    ScreenPayloads.cs      各屏负载契约（Event/Shop/Rest/Treasure/CardSelect/Potion/RelicSelect/GameOver）
+    CombatSnapshot.cs      战斗快照契约记录 + IStateReader
+    MapSnapshot.cs         地图有向图契约
+    ActionOutcome.cs       动作结果契约（ok/status/reason + 调试坐标）
+  src/Reading/             ClrMD 只读读取
+    ClrmdStateReader.cs    ClrMD 只读快照（懒附加/重附加、字段缓存、撕裂重读）
+    ClrmdStateReader.Run.cs      /api/run：D1~D10 屏幕判别 + run 元信息/玩家/房间/奖励/选卡/局终负载
+    ClrmdStateReader.Screens.cs  事件/商店/休息/宝箱四屏读取（P3）
+    ClrmdStateReader.Map.cs      /api/map：整张有向图
+    ClrReadHelper.cs       底层读取助手（List/Dictionary/decimal/Nullable…）
+    CardCatalog.cs         726 张卡属性目录（v0.114.0 反编译生成）
+  src/Actions/             决策视图与各屏动作
+    ObserveView.cs         /api/observe：快照 → 决策视图（phase + 语义 option id，剥掉坐标）
+    DecisionActions.cs     /api/act：语义 id → 执行层（校验相位/选项后调对应 Actions）
+    ScreenActions.cs       各屏语义动作（事件/商店/休息/宝箱/选卡/药水/遗物/终局；重读定位+重读验证）
+    RunActions.cs          奖励屏选/跳过、选卡屏选卡（重读定位+重读验证）
+    MapActions.cs          地图选点（节点可走才点，点后轮询校验，不盲点）
+    GameActions.cs         游戏操作 → 具体输入（键位来自游戏 settings.save）
+    SequencePlayer.cs      批量出牌（每步重读+验证）+ 生产执行适配器
+  src/Native/              原生互操作（Win32 / Godot 节点坐标）
+    Native.cs              user32/gdi32 P/Invoke 声明
+    NativePositions.cs     Godot 4.5.1 原生坐标（parent 链累加 + CenterPos/Hitbox）
+    NativeUi.cs            托管节点→NativePtr→矩形中心（Hitbox 后代兜底）
+    GameWindow.cs          窗口查找/客户区/AttachThreadInput 切前台
+    ScreenCapture.cs       客户区截屏（D3D12 窗口同样有效）
+    InputSender.cs         SendInput + 前台安全阀
+  src/Server/              HTTP 与日志
+    BridgeServer.cs        手写 HTTP/1.1（127.0.0.1，免 URL ACL）
+    BridgeLog.cs           全链路日志（cli/http/act/seq/input）
+  scripts/demo.ps1         最小 HTTP 客户端示例
+  docs/                    技术报告与接口契约
 ```
 
+- **源码结构：根目录只留工程文件与文档，源码全在 `src/`**（Contracts 契约 / Reading 读取 / Actions 动作 / Native 原生互操作 / Server HTTP 与日志）
 - 对象图地图：[docs/state-map.md](docs/state-map.md)（字段名全部 IL 核实）
 - ClrMD 附加验证：[docs/clrmd-poc.md](docs/clrmd-poc.md)
 - 原生坐标标定：[docs/native-coords.md](docs/native-coords.md)（Godot 4.5.1 偏移表 + 验证截图）
 - 卡牌目录报告：[docs/card-catalog.md](docs/card-catalog.md)
 - API 契约：[docs/bridge-state-api.md](docs/bridge-state-api.md)
-- **当前交接快照：[HANDOFF.md](HANDOFF.md)**（现状、下一步、检查清单）
 - 阶段与待办：[docs/handoff-fullrun-api.md](docs/handoff-fullrun-api.md)
 - **二次开发指南：[agent.md](agent.md)**（架构、代码地图、新增一屏步骤、已知坑）
 - 测试：`tools/SeqTest`（147 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`

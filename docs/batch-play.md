@@ -6,9 +6,9 @@
 
 | 文件 | 动作 | 说明 |
 |---|---|---|
-| `tools/GameBridge/SequencePlayer.cs` | 新建 | 批量出牌核心逻辑 + 执行抽象 + 请求/响应 record |
-| `tools/GameBridge/BridgeServer.cs` | 修改 | 构造加 `IStateReader`；新增 3 条路由；JSON camelCase |
-| `tools/GameBridge/Program.cs` | 修改 | serve 接线 `ClrmdStateReader(window)`；CLI `state`/`enemies`/`seq` |
+| `tools/GameBridge/src/Actions/SequencePlayer.cs` | 新建 | 批量出牌核心逻辑 + 执行抽象 + 请求/响应 record |
+| `tools/GameBridge/src/Server/BridgeServer.cs` | 修改 | 构造加 `IStateReader`；新增 3 条路由；JSON camelCase |
+| `tools/GameBridge/src/Program.cs` | 修改 | serve 接线 `ClrmdStateReader(window)`；CLI `state`/`enemies`/`seq` |
 | `tools/SeqTest/`（Program.cs、FakeStateReader.cs、SeqTest.csproj） | 新建 | 逻辑测试：假 IStateReader + 记录调用的假执行器，63 断言 |
 | `tools/SeqTest/WireCheck/`（WireCheck.csproj、StubClrmdStateReader.cs） | 新建 | 私有编译验证：链接 GameBridge 全部源码；stub 仅在真 `ClrmdStateReader.cs` 缺失时编入（csproj Condition），**不在 GameBridge 目录内，不会撞车** |
 

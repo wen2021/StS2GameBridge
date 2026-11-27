@@ -4,8 +4,8 @@
 - **ClrMD**: Microsoft.Diagnostics.Runtime 4.2.751201（GameBridge.csproj 已引用，未改 csproj）
 - **结论**: **跑通。** 对活体游戏只读附加（`suspend:false`，零注入/零写内存/零挂起），产出战斗全量快照，关键字段与当前战局逐项吻合。
 - **产物**:
-  - [`ClrmdStateReader.cs`](../ClrmdStateReader.cs) — `ClrmdStateReader : IStateReader, IDisposable`
-  - [`tools/GameBridge/StateReading/ClrReadHelper.cs`](../tools/GameBridge/StateReading/ClrReadHelper.cs) — 底层读取助手（字段缓存 + 集合/decimal/nullable/字符串/数组）
+  - [`src/Reading/ClrmdStateReader.cs`](../src/Reading/ClrmdStateReader.cs) — `ClrmdStateReader : IStateReader, IDisposable`
+  - [`src/Reading/ClrReadHelper.cs`](../src/Reading/ClrReadHelper.cs) — 底层读取助手（字段缓存 + 集合/decimal/nullable/字符串/数组）
   - [`tools/StateTest/`](../tools/StateTest/) — net10.0-windows 控制台测试（`UseAppHost=false`，ProjectReference → GameBridge）
   - [`docs/state-sample.json`](state-sample.json) — 实测快照
 

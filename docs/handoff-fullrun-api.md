@@ -36,7 +36,7 @@
 3. **P0 勘察四文档（本期核心参考）**：`p0-screen-machine.md`（屏幕判别决策树）、`p0-room-graphs.md`（各屏对象图 983 行）、`p0-node-tree.md`（节点树/通用定位）、`p0-coop-loc.md`（co-op 语义+本地化）。
 4. `bridge-state-api.md` — API 契约。
 5. `native-coords.md` — Godot 4.5.1 原生偏移表 + 证据。
-6. `card-catalog.md` + `CardCatalog.cs` — 726 卡目录。
+6. `card-catalog.md` + `src/Reading/CardCatalog.cs` — 726 卡目录。
 7. `clrmd-poc.md`、`state-reader.md`、`batch-play.md` — 读取/批量细节。
 8. 反编译参考（**仓库外**）：`../../../docs/dc/`（按类型）、`../../../docs/full-decomp/`（3899 文件，0.114，按命名空间分目录）。**根目录 `decomp/` 是过期的 0.113.1，别用。**
 9. 仓库外同级工具：`../SeqTest`（断言）、`../NativeProbe`（原生勘察）、`../CardCatalogCheck`。
@@ -74,7 +74,7 @@
 | OPT-1 | `pick-rewards {"indices":[0,1]}` 批量领取 | 每项 1 读 + 1 点 + 1 验（3 原子操作 / 1 调用） | 共享 1 份快照连点：N 项 = 1 读 + N 点 + 1 验 |
 | OPT-2 | 卡奖励合并（开卡屏 + 选第 N 张一个动作） | 需多 1 次 `run` 读卡候选 + 多 1 次调用 | 省 1 读 1 调用 |
 | OPT-3 | `accept-rewards` 一键收奖励（自动挑金/卡/遗物，卡屏自动选最优） | 一次战斗奖励 ≈ 14 个原子操作 / 6 次调用 | ≈ 4~5 个原子操作 / 1 次调用（P5 冒烟提速关键） |
-| OPT-4 | 请求流水日志（method/path/状态/耗时）+ 动作结果流水 + 读取断点 | 只有启动/异常/dry-run 三类日志 | 排查不再只看返回 JSON（见 BridgeLog.cs） |
+| OPT-4 | 请求流水日志（method/path/状态/耗时）+ 动作结果流水 + 读取断点 | 只有启动/异常/dry-run 三类日志 | 排查不再只看返回 JSON（见 `BridgeLog.cs`） |
 | OPT-5 | 后台输入通道（PostMessage 直投窗口） | 必须游戏在前台，切前台失败就拒绝输入 | 无前台依赖；需验证 Godot 是否吃合成消息（粗测未触发，待专项） |
 
 ### 待办（TODO，2026-11-27 立项，按优先级）
@@ -101,12 +101,12 @@
 + `POST /api/act {"id":...}`；`/api/run` 降级为执行层/调试视图。决策代码不再接触坐标、按钮、`NXxx` 类型名与 UI 时序。
 后续 P2~P4 各屏只需往 `ObserveView` 加 phase 映射 + 往 `DecisionActions` 加 id 分支，契约不再变。
 
-**P2 已落地（读图部分）**：`GET /api/map` 一次返回整张有向图（`ClrmdStateReader.Map.cs` / `MapSnapshot.cs`），
+**P2 已落地（读图部分）**：`GET /api/map` 一次返回整张有向图（`src/Reading/ClrmdStateReader.Map.cs` / `src/Contracts/MapSnapshot.cs`），
 读 `_mapPointDictionary` + `MapPoint.Children/parents` + `NMapPoint._state` + 原生矩形，绕开未验证的 `Grid` 二维数组。
 实测 70 节点/85 边、三个自检 flag 全 false；`observe` 给 `phase=map_choice` + `graph`（无坐标）+ 可走节点选项；
 `act {"id":"map:c,r"}` 只点可走且有坐标的节点；活体验证 `traveling → combat(floor 3)` 通过。
 
-**P3 已落地（四屏读+动作）**：`ClrmdStateReader.Screens.cs` + `ScreenPayloads.cs` + `ScreenActions.cs`。
+**P3 已落地（四屏读+动作）**：`src/Reading/ClrmdStateReader.Screens.cs` + `src/Contracts/ScreenPayloads.cs` + `src/Actions/ScreenActions.cs`。
 `/api/run` 按屏挂 `event/shop/rest/treasure`；`observe` 给 `event_choice|shop|rest|treasure` phase
 （事件对白态→`waiting:event_dialogue`）；`act` 新增 `event:<i>`、`shop:<i>`、`shop:leave`、
 `rest:<OptionId>`、`rest:skip`、`treasure:open|relic:<i>|skip|proceed`。SeqTest 121 断言全绿。
@@ -173,7 +173,7 @@
 
 ## 8. 下一步（P2 入口：地图读图 + 选节点）
 
-P1 已交付（`ClrmdStateReader.Run.cs` + `RunSnapshot.cs` + `NativeUi.cs` + `RunActions.cs`，
+P1 已交付（`src/Reading/ClrmdStateReader.Run.cs` + `src/Contracts/RunSnapshot.cs` + `src/Native/NativeUi.cs` + `src/Actions/RunActions.cs`，
 端点 `/api/run`、`/api/action/pick-reward|skip-rewards|pick-card-reward`，契约见 bridge-state-api §6/§7）。
 
 1. 地图读取照 `p0-room-graphs.md §2.6`：`state.<Map>k__BackingField.<Grid>k__BackingField`（二维数组偏移 UNVERIFIED）

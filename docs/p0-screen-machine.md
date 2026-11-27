@@ -645,8 +645,8 @@ modal, remote_player, overlay_other, unknown
 
 ## 13. P1 落地与活体验证（2026-11-27，GameBridge /api/run）
 
-实现：`tools/GameBridge/ClrmdStateReader.Run.cs`（判别 + 负载）、`RunSnapshot.cs`（契约）、
-`NativeUi.cs`（通用 UI 定位）、`RunActions.cs`（奖励屏动作）。契约见 `docs/bridge-state-api.md §6/§7`。
+实现：`tools/GameBridge/src/Reading/ClrmdStateReader.Run.cs`（判别 + 负载）、`src/Contracts/RunSnapshot.cs`（契约）、
+`src/Native/NativeUi.cs`（通用 UI 定位）、`src/Actions/RunActions.cs`（奖励屏动作）。契约见 `docs/bridge-state-api.md §6/§7`。
 
 ### 13.1 实机走过的链路（同一测试局，逐屏快照）
 

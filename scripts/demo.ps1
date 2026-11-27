@@ -1,5 +1,5 @@
 # 最小客户端示例：查询状态 + 截屏
-# 用法: .\demo.ps1 [-Port 5587] [-Capture]
+# 用法: .\scripts\demo.ps1 [-Port 5587] [-Capture]
 param(
     [int]$Port = 5587,
     [switch]$Capture
@@ -24,7 +24,7 @@ if (-not $status.foreground) {
 }
 
 if ($Capture) {
-    $shot = Post '/api/capture' @{ path = (Join-Path $PSScriptRoot 'captures\demo.png') }
+    $shot = Post '/api/capture' @{ path = (Join-Path (Split-Path $PSScriptRoot -Parent) 'captures\demo.png') }
     Write-Host "截图: $($shot.file)"
 }
 

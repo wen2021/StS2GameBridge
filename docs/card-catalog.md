@@ -2,7 +2,7 @@
 
 - **游戏版本**: Slay the Spire 2 **v0.114.0**
 - **来源程序集**: `D:\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64\sts2.dll`（只读，未修改任何游戏文件）
-- **产物**: [`tools/GameBridge/CardCatalog.cs`](../tools/GameBridge/CardCatalog.cs)（726 条，按类型短名索引）
+- **产物**: [`src/Reading/CardCatalog.cs`](../src/Reading/CardCatalog.cs)（726 条，按类型短名索引）
 - **生成日期**: 2026-11-27
 
 ## 1. 收录规模
@@ -29,7 +29,7 @@
    - `override TargetType/CardType/CardRarity`（表达式体与块 getter 两种形式）；
    - `override IEnumerable<CardKeyword> CanonicalKeywords` 中的 `CardKeyword.*` 成员（全部为 `<>z__ReadOnlySingleElementList` / `<>z__ReadOnlyArray(new CardKeyword[N]{...})` 常量构造，**无一非常量**）。
 4. **生效值合成** (`gen_catalog.py`): 沿继承链自基向派生应用 override（派生优先）；常量 override 直接覆盖构造值；非常量 override 按第 4 节策略取值并加行内注释警示。
-5. **编译验证**: `tools/CardCatalogCheck/`（net10.0 控制台，`<Compile Include="..\GameBridge\CardCatalog.cs" Link=...>`）`dotnet build` **0 警告 0 错误**；运行自检输出 `CardCatalog entries: 726`，`Bash => TT=2 CT=1 Rarity=1 Cost=2 Keywords=[]` 与单卡反编译 `decomp/Bash.cs` 一致。
+5. **编译验证**: `tools/CardCatalogCheck/`（net10.0 控制台，`<Compile Include="..\GameBridge\src\Reading\CardCatalog.cs" Link=...>`）`dotnet build` **0 警告 0 错误**；运行自检输出 `CardCatalog entries: 726`，`Bash => TT=2 CT=1 Rarity=1 Cost=2 Keywords=[]` 与单卡反编译 `decomp/Bash.cs` 一致。
 
 API 形状按 lead 要求保持不变：`internal sealed record CardInfo(int TargetType, int CardType, int Rarity, int[] Keywords, int CanonicalCost)`、`ByTypeName`（`StringComparer.Ordinal`）、`TryGet(string, out CardInfo)`；数据经静态构造函数填充。
 
