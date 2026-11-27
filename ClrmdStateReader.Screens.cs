@@ -1,0 +1,687 @@
+using GameBridge.StateReading;
+
+namespace GameBridge;
+
+/// <summary>
+/// 事件 / 商店 / 休息 / 宝箱 四屏读取（P3）。
+/// 原则：只读、零写入；模型给语义，原生矩形给坐标；screen 不匹配时绝不扫描（代价可控）。
+/// </summary>
+public sealed partial class ClrmdStateReader
+{
+    private const string NEventOptionButtonType = "MegaCrit.Sts2.Core.Nodes.Events.NEventOptionButton";
+    private const string NRestSiteButtonType = "MegaCrit.Sts2.Core.Nodes.RestSite.NRestSiteButton";
+
+    // ---- 事件 ---------------------------------------------------------------
+
+    /// <summary>
+    /// 事件屏：EventModel._currentOptions 给选项，NEventLayout._optionsContainer 的原生子节点给坐标
+    /// （AddOptions 按索引创建，顺序一致）。IsFinished 时游戏会用一个合成 Proceed 选项替换列表。
+    /// </summary>
+    private EventPayload? ReadEventPayload(ulong roomNode)
+    {
+        ClrReadHelper h = _helper!;
+        ulong model = h.ReadAddr(roomNode, "_event");
+        if (model == 0)
+            return null;
+
+        ulong container = h.ReadAddr(roomNode, "_eventContainer");
+        ulong layout = container != 0 ? h.ReadAddr(container, "_currentScene") : 0;
+        string layoutType = ShortTypeName(h.TypeOf(layout));
+
+        bool finished = h.ReadBool(model, "_isFinished");
+        List<ulong> optionAddrs = h.ReadListAddrs(h.ReadAddr(model, "_currentOptions"));
+
+        string kind = layoutType.Contains("NCombatEventLayout", StringComparison.Ordinal) ? "combat"
+            : layoutType.Contains("NAncientEventLayout", StringComparison.Ordinal) ? "ancient"
+            : layoutType.Contains("NEventLayout", StringComparison.Ordinal) ? "default"
+            : "custom";
+
+        List<ScreenPoint?> screens;
+        if (kind == "custom")
+        {
+            // 自定义布局没有标准选项容器：退回堆枚举（仅此屏一次）。
+            screens = FindOptionButtonScreens(h, model);
+        }
+        else
+        {
+            int expected = finished ? 1 : optionAddrs.Count;
+            screens = ReadChildrenCenters(h.ReadAddr(layout, "_optionsContainer"), expected);
+        }
+
+        var options = new List<EventOptionInfo>();
+        if (finished)
+        {
+            // 合成 Proceed 选项：index=0，文本 key=PROCEED，与 NEventRoom.SetOptions 一致。
+            options.Add(new EventOptionInfo
+            {
+                Index = 0,
+                TextKey = "PROCEED",
+                Proceed = true,
+                Screen = screens.Count > 0 ? screens[0] : null,
+            });
+        }
+        else
+        {
+            for (int i = 0; i < optionAddrs.Count; i++)
+                options.Add(ReadEventOption(optionAddrs[i], i, screens.Count > i ? screens[i] : null));
+        }
+
+        return new EventPayload
+        {
+            Kind = kind,
+            ModelId = ReadModelEntry(model),
+            IsFinished = finished,
+            Options = options,
+        };
+    }
+
+    private List<ScreenPoint?> FindOptionButtonScreens(ClrReadHelper h, ulong eventModel)
+    {
+        var screens = new List<ScreenPoint?>();
+        List<(int Index, ScreenPoint? Screen)> hits = new();
+        foreach (ulong button in h.FindInstances(NEventOptionButtonType, "_event", eventModel))
+            hits.Add((h.ReadInt(button, "<Index>k__BackingField"), TryNativeCenter(button)));
+        foreach ((int index, ScreenPoint? screen) in hits.OrderBy(x => x.Index))
+            screens.Add(screen);
+        return screens;
+    }
+
+    private EventOptionInfo ReadEventOption(ulong option, int index, ScreenPoint? screen)
+    {
+        ClrReadHelper h = _helper!;
+        ulong title = h.ReadAddr(option, "<Title>k__BackingField");
+        return new EventOptionInfo
+        {
+            Index = index,
+            TextKey = h.ReadStr(option, "<TextKey>k__BackingField") ?? "",
+            TitleKey = title != 0 ? h.ReadStr(title, "locEntryKey") ?? "" : "",
+            Locked = h.ReadBool(option, "<IsLocked>k__BackingField"),
+            Proceed = h.ReadBool(option, "<IsProceed>k__BackingField"),
+            Chosen = h.ReadBool(option, "<WasChosen>k__BackingField"),
+            Relic = ReadRelicId(h.ReadAddr(option, "<Relic>k__BackingField")),
+            Screen = screen,
+        };
+    }
+
+    // ---- 商店 ---------------------------------------------------------------
+
+    /// <summary>
+    /// 商店屏：模型侧 MerchantInventory 的分类条目列表给语义（费用/库存/商品 id）；
+    /// 坐标取 NMerchantInventory 各分类容器的原生子节点（Initialize 按索引填充，顺序一致）。
+    /// </summary>
+    private ShopPayload? ReadShopPayload(ulong roomNode, int gold)
+    {
+        ClrReadHelper h = _helper!;
+        ulong invNode = h.ReadAddr(roomNode, "<Inventory>k__BackingField");
+        if (invNode == 0)
+            return null;
+        ulong inv = h.ReadAddr(invNode, "<Inventory>k__BackingField");
+        if (inv == 0)
+            return null;
+
+        var entries = new List<ShopEntryInfo>();
+        int index = 0;
+
+        List<ulong> charCards = h.ReadListAddrs(h.ReadAddr(inv, "_characterCardEntries"));
+        AddShopCardEntries(h, entries, charCards, "card", index,
+            ReadSlotCenters(h.ReadAddr(invNode, "_characterCardContainer"), charCards.Count), gold);
+        index = entries.Count;
+
+        List<ulong> colorless = h.ReadListAddrs(h.ReadAddr(inv, "_colorlessCardEntries"));
+        AddShopCardEntries(h, entries, colorless, "colorless", index,
+            ReadSlotCenters(h.ReadAddr(invNode, "_colorlessCardContainer"), colorless.Count), gold);
+        index = entries.Count;
+
+        List<ulong> relics = h.ReadListAddrs(h.ReadAddr(inv, "_relicEntries"));
+        AddShopModelEntries(h, entries, relics, "relic", index,
+            ReadSlotCenters(h.ReadAddr(invNode, "_relicContainer"), relics.Count), gold);
+        index = entries.Count;
+
+        List<ulong> potions = h.ReadListAddrs(h.ReadAddr(inv, "_potionEntries"));
+        AddShopModelEntries(h, entries, potions, "potion", index,
+            ReadSlotCenters(h.ReadAddr(invNode, "_potionContainer"), potions.Count), gold);
+        index = entries.Count;
+
+        ulong removal = h.ReadAddr(inv, "<CardRemovalEntry>k__BackingField");
+        if (removal != 0)
+        {
+            entries.Add(new ShopEntryInfo
+            {
+                Index = index,
+                Category = "removal",
+                LocalIndex = 0,
+                Item = "remove_card",
+                Cost = h.ReadInt(removal, "_cost"),
+                EnoughGold = h.ReadInt(removal, "_cost") <= gold,
+                Stocked = !h.ReadBool(removal, "<Used>k__BackingField"),
+                Screen = TrySlotCenter(h.ReadAddr(invNode, "_cardRemovalNode")),
+            });
+        }
+
+        return new ShopPayload
+        {
+            IsOpen = h.ReadBool(invNode, "<IsOpen>k__BackingField"),
+            Gold = gold,
+            OpenScreen = TryNativeCenter(h.ReadAddr(roomNode, "_merchantButton")),
+            Entries = entries,
+            BackScreen = TryNativeCenter(h.ReadAddr(invNode, "_backButton")),
+            ProceedScreen = TryNativeCenter(h.ReadAddr(roomNode, "_proceedButton")),
+        };
+    }
+
+    private void AddShopCardEntries(ClrReadHelper h, List<ShopEntryInfo> into, List<ulong> raw,
+        string category, int baseIndex, List<ScreenPoint?> screens, int gold)
+    {
+        for (int i = 0; i < raw.Count; i++)
+        {
+            ulong creation = h.ReadAddr(raw[i], "<CreationResult>k__BackingField");
+            int cost = h.ReadInt(raw[i], "_cost");
+            into.Add(new ShopEntryInfo
+            {
+                Index = baseIndex + i,
+                Category = category,
+                LocalIndex = i,
+                Item = creation != 0 ? ReadModelEntry(ReadCreationCard(creation)) : "",
+                Cost = cost,
+                EnoughGold = cost <= gold,
+                Stocked = creation != 0,
+                Screen = i < screens.Count ? screens[i] : null,
+            });
+        }
+    }
+
+    private void AddShopModelEntries(ClrReadHelper h, List<ShopEntryInfo> into, List<ulong> raw,
+        string category, int baseIndex, List<ScreenPoint?> screens, int gold)
+    {
+        for (int i = 0; i < raw.Count; i++)
+        {
+            ulong model = h.ReadAddr(raw[i], "<Model>k__BackingField");
+            int cost = h.ReadInt(raw[i], "_cost");
+            into.Add(new ShopEntryInfo
+            {
+                Index = baseIndex + i,
+                Category = category,
+                LocalIndex = i,
+                Item = model != 0 ? ReadModelEntry(model) : "",
+                Cost = cost,
+                EnoughGold = cost <= gold,
+                Stocked = model != 0,
+                Screen = i < screens.Count ? screens[i] : null,
+            });
+        }
+    }
+
+    // ---- 休息处 -------------------------------------------------------------
+
+    /// <summary>
+    /// 休息屏：RestSiteSynchronizer._restSites[local].options 给选项；
+    /// 按钮可点性取 NRestSiteButton._isUnclickable（IsEnabled 是计算属性，无背衬字段）。
+    /// 坐标取 NRestSiteRoom._choicesContainer 原生子节点顺序（UpdateRestSiteOptions 按序创建）。
+    /// </summary>
+    private RestPayload? ReadRestPayload(ulong rm, ulong roomNode, ulong state)
+    {
+        ClrReadHelper h = _helper!;
+        ulong sync = h.ReadAddr(rm, "<RestSiteSynchronizer>k__BackingField");
+        if (sync == 0)
+            return null;
+
+        List<ulong> restSites = h.ReadListAddrs(h.ReadAddr(sync, "_restSites"));
+        if (restSites.Count == 0)
+            return null;
+        int slot = LocalPlayerSlot(state);
+        if (slot >= restSites.Count)
+            slot = 0;
+
+        List<ulong> optionAddrs = h.ReadListAddrs(h.ReadAddr(restSites[slot], "options"));
+        List<ScreenPoint?> screens = ReadChildrenCenters(h.ReadAddr(roomNode, "_choicesContainer"), optionAddrs.Count);
+
+        Dictionary<ulong, bool> unclickable = ReadRestButtonState(h);
+        var options = new List<RestOptionInfo>();
+        for (int i = 0; i < optionAddrs.Count; i++)
+        {
+            options.Add(new RestOptionInfo
+            {
+                Index = i,
+                OptionId = RestOptionId(ShortTypeName(h.TypeOf(optionAddrs[i]))),
+                Enabled = !unclickable.TryGetValue(optionAddrs[i], out bool off) || !off,
+                Screen = i < screens.Count ? screens[i] : null,
+            });
+        }
+
+        return new RestPayload
+        {
+            Options = options,
+            ProceedScreen = TryNativeCenter(h.ReadAddr(roomNode, "_proceedButton")),
+        };
+    }
+
+    private Dictionary<ulong, bool> ReadRestButtonState(ClrReadHelper h)
+    {
+        var map = new Dictionary<ulong, bool>();
+        foreach (ulong button in h.FindInstances(NRestSiteButtonType))
+        {
+            ulong option = h.ReadAddr(button, "_option");
+            if (option != 0)
+                map[option] = h.ReadBool(button, "_isUnclickable");
+        }
+        return map;
+    }
+
+    /// <summary>RestSiteOption 子类 → OptionId（OptionId 是返回常量的重写属性，内存里没有可读字段）。</summary>
+    private static string RestOptionId(string typeShort) => typeShort switch
+    {
+        "HealRestSiteOption" => "HEAL",
+        "SmithRestSiteOption" => "SMITH",
+        "MendRestSiteOption" => "MEND",
+        "RestoreRestSiteOption" => "RESTORE",
+        "LiftRestSiteOption" => "LIFT",
+        "KindleRestSiteOption" => "KINDLE",
+        "HatchRestSiteOption" => "HATCH",
+        "EvolveRestSiteOption" => "EVOLVE",
+        "DigRestSiteOption" => "DIG",
+        "CookRestSiteOption" => "COOK",
+        "CloneRestSiteOption" => "CLONE",
+        _ => typeSuffix(typeShort),
+    };
+
+    private static string typeSuffix(string typeShort)
+        => typeShort.Replace("RestSiteOption", "", StringComparison.Ordinal).ToUpperInvariant();
+
+    // ---- 宝箱 ---------------------------------------------------------------
+
+    /// <summary>
+    /// 宝箱屏：NTreasureRoom 的字段给阶段（开箱前/遗物选择/可离开）；
+    /// 遗物列表取 TreasureRoomRelicSynchronizer._currentRelics，坐标取 _relicCollection._holdersInUse（同序）。
+    /// </summary>
+    private TreasurePayload? ReadTreasurePayload(ulong rm, ulong roomNode)
+    {
+        ClrReadHelper h = _helper!;
+        ulong collection = h.ReadAddr(roomNode, "_relicCollection");
+        ulong proceed = h.ReadAddr(roomNode, "_proceedButton");
+
+        var relics = new List<TreasureRelicInfo>();
+        List<ulong> holders = collection != 0
+            ? h.ReadListAddrs(h.ReadAddr(collection, "_holdersInUse"))
+            : new List<ulong>();
+        ulong sync = h.ReadAddr(rm, "<TreasureRoomRelicSynchronizer>k__BackingField");
+        List<ulong> models = sync != 0
+            ? h.ReadListAddrs(h.ReadAddr(sync, "_currentRelics"))
+            : new List<ulong>();
+
+        for (int i = 0; i < holders.Count; i++)
+        {
+            // 领取后 _currentRelics 会先清空、holder 还在淡出：没有模型的 holder 不报。
+            if (i >= models.Count)
+                break;
+            relics.Add(new TreasureRelicInfo
+            {
+                Index = h.ReadInt(holders[i], "<Index>k__BackingField"),
+                Id = ReadModelEntry(models[i]),
+                Screen = TryNativeCenter(holders[i]),
+            });
+        }
+
+        return new TreasurePayload
+        {
+            RelicCollectionOpen = h.ReadBool(roomNode, "_isRelicCollectionOpen"),
+            ProceedState = h.ReadInt(roomNode, "_proceedButtonState"),
+            ProceedIsSkip = proceed != 0 && h.ReadBool(proceed, "<IsSkip>k__BackingField"),
+            ChestScreen = TryNativeCenter(h.ReadAddr(roomNode, "_chestButton")),
+            ProceedScreen = TryNativeCenter(proceed),
+            Relics = relics,
+        };
+    }
+
+    // ---- 药水槽（P4） -------------------------------------------------------
+
+    /// <summary>NTargetManager.IsInSelection：GlobalUi.TargetManager._targetMode != None。</summary>
+    private bool ReadTargeting(ulong gui)
+    {
+        if (gui == 0)
+            return false;
+        ClrReadHelper h = _helper!;
+        ulong targetManager = h.ReadAddr(gui, "<TargetManager>k__BackingField");
+        return targetManager != 0 && h.ReadInt(targetManager, "_targetMode") != 0;
+    }
+
+    /// <summary>
+    /// 顶栏药水槽：run.GlobalUi → TopBar.PotionContainer → _holders。
+    /// popup 打开时（holder._popup != null）顺带给出 Use/Discard 按钮坐标。
+    /// </summary>
+    private List<PotionSlotInfo> ReadPotionUi(ulong gui)
+    {
+        var list = new List<PotionSlotInfo>();
+        if (gui == 0)
+            return list;
+        ClrReadHelper h = _helper!;
+        ulong topBar = h.ReadAddr(gui, "<TopBar>k__BackingField");
+        ulong container = topBar != 0 ? h.ReadAddr(topBar, "<PotionContainer>k__BackingField") : 0;
+        if (container == 0)
+            return list;
+
+        List<ulong> holders = h.ReadListAddrs(h.ReadAddr(container, "_holders"));
+        for (int i = 0; i < holders.Count; i++)
+        {
+            ulong holder = holders[i];
+            ulong potionNode = h.ReadAddr(holder, "<Potion>k__BackingField");
+            if (potionNode == 0)
+                continue;
+            ulong popup = h.ReadAddr(holder, "_popup");
+            list.Add(new PotionSlotInfo
+            {
+                Index = i,
+                Id = ReadModelEntry(h.ReadAddr(potionNode, "_model")),
+                Screen = TryNativeCenter(holder),
+                PopupUseScreen = popup != 0 ? TryNativeCenter(h.ReadAddr(popup, "_useButton")) : null,
+                PopupDiscardScreen = popup != 0 ? TryNativeCenter(h.ReadAddr(popup, "_discardButton")) : null,
+                Targeting = h.ReadBool(holder, "_potionTargeting"),
+            });
+        }
+        return list;
+    }
+
+    // ---- 三选一遗物 / 终局（P4） -------------------------------------------
+
+    /// <summary>NChooseARelicSelection：_relics（IReadOnlyList&lt;RelicModel&gt;）+ _relicRow 子节点 + "SkipButton"。</summary>
+    private RelicSelectPayload? ReadRelicSelectPayload(ulong screen)
+    {
+        if (screen == 0)
+            return null;
+        ClrReadHelper h = _helper!;
+        List<ulong> relics = h.ReadListAddrs(h.ReadAddr(screen, "_relics"));
+
+        var centers = new List<ScreenPoint?>();
+        if (_readNative is not null)
+        {
+            ulong row = h.ReadAddr(screen, "_relicRow");
+            ulong rowNative = row != 0 ? NativeUi.NativePtr(h, row) : 0;
+            if (rowNative != 0)
+                centers.AddRange(NativeUi.Children(rowNative, _readNative).Select(TryNativeCenterOfNative));
+        }
+
+        var infos = new List<RelicChoiceInfo>();
+        for (int i = 0; i < relics.Count; i++)
+        {
+            infos.Add(new RelicChoiceInfo
+            {
+                Index = i,
+                Id = ReadModelEntry(relics[i]),
+                Screen = i < centers.Count ? centers[i] : null,
+            });
+        }
+
+        return new RelicSelectPayload
+        {
+            Relics = infos,
+            SkipScreen = TryNativeCenter(h.ReadAddr(screen, "_skipButton")),
+            Selected = h.ReadBool(screen, "_relicSelected"),
+        };
+    }
+
+    /// <summary>NGameOverScreen：%ContinueButton / %ViewRunButton / %MainMenuButton。</summary>
+    private GameOverPayload? ReadGameOverPayload(ulong screen)
+    {
+        if (screen == 0)
+            return null;
+        ClrReadHelper h = _helper!;
+        return new GameOverPayload
+        {
+            ContinueScreen = TryNativeCenter(h.ReadAddr(screen, "_continueButton")),
+            ViewRunScreen = TryNativeCenter(h.ReadAddr(screen, "_viewRunButton")),
+            MainMenuScreen = TryNativeCenter(h.ReadAddr(screen, "_mainMenuButton")),
+        };
+    }
+
+    // ---- 选卡屏（P4） -------------------------------------------------------
+
+    private const string CardSelectorPrefsType = "MegaCrit.Sts2.Core.CardSelection.CardSelectorPrefs";
+    // 布局常量（反编译 NCardGrid）：_cardSize = NCard.defaultSize(300,422) × NCardHolder.smallScale(0.8)，
+    // CardPadding = 40f，_topMargin = 80f。位置公式见 NCardGrid.UpdateGridPositions。
+    private const float GridCardW = 240f;
+    private const float GridCardH = 337.6f;
+    private const float GridCardPad = 40f;
+    private const float GridTopMargin = 80f;
+
+    /// <summary>
+    /// 选卡屏：候选牌取 NCardGrid._cards（List&lt;CardModel&gt;，顺序即显示序），
+    /// 已选取 screen._selectedCards（HashSet&lt;CardModel&gt;），约束取 _prefs（内联 struct）。
+    /// 点击坐标按 UpdateGridPositions 公式计算，不遍历卡牌节点。
+    /// </summary>
+    private CardSelectPayload? ReadCardSelectPayload(ulong screen)
+    {
+        ClrReadHelper h = _helper!;
+        if (screen == 0)
+            return null;
+
+        string kind = ShortTypeName(h.TypeOf(screen));
+        ulong grid = h.ReadAddr(screen, "_grid");
+
+        // 整组选牌屏（NChooseABundleSelectionScreen）：_bundles 是嵌套 List<List<CardModel>>，
+        // 组节点按 _bundleRow 中心 + 400 间距排列（OnBundleClicked）。
+        if (grid == 0 && kind.Contains("ChooseABundle", StringComparison.Ordinal))
+        {
+            List<ulong> bundleAddrs = h.ReadListAddrs(h.ReadAddr(screen, "_bundles"));
+            var bundles = new List<CardSelectBundleInfo>();
+            bool hasRow = false;
+            float bgx = 0f, bgy = 0f, bsx = 1f, bsy = 1f;
+            var rowCenters = new List<ScreenPoint?>();
+            ulong row = h.ReadAddr(screen, "_bundleRow");
+            if (row != 0 && _readNative is not null)
+            {
+                ulong rowNative = NativeUi.NativePtr(h, row);
+                if (rowNative != 0
+                    && NativePositions.TryGlobalTransform(rowNative, _readNative, out bgx, out bgy, out bsx, out bsy)
+                    && NativePositions.ReadRect(rowNative + NativePositions.OfControlRect, _readNative,
+                        out _, out _, out float rowW, out float rowH)
+                    && rowW > 0 && rowH > 0)
+                {
+                    hasRow = true;
+                    bgx += bsx * rowW * 0.5f;
+                    bgy += bsy * rowH * 0.5f;
+                }
+                // NCardBundle 子节点即各组命中区，顺序与 _bundles 一致（OnBundleClicked 按节点传入）。
+                if (rowNative != 0)
+                    rowCenters.AddRange(NativeUi.Children(rowNative, _readNative).Select(TryNativeCenterOfNative));
+            }
+
+            for (int i = 0; i < bundleAddrs.Count; i++)
+            {
+                ScreenPoint? point = i < rowCenters.Count && rowCenters[i] is not null
+                    ? rowCenters[i]
+                    : hasRow
+                        ? NativeUi.ToClient(
+                            (bgx + bsx * 400f * (i - (bundleAddrs.Count - 1) * 0.5f), bgy),
+                            _window.ClientRect)
+                        : null;
+                bundles.Add(new CardSelectBundleInfo
+                {
+                    Index = i,
+                    CardIds = h.ReadListAddrs(bundleAddrs[i]).Select(ReadModelEntry).ToList(),
+                    Screen = point,
+                });
+            }
+
+            bool chosen = h.ReadAddr(screen, "_selectedBundle") != 0;
+            return new CardSelectPayload
+            {
+                Kind = kind,
+                PrefsRead = false,
+                MinSelect = -1,
+                MaxSelect = -1,
+                Cancelable = chosen,
+                Bundles = bundles,
+                PreviewActive = chosen,
+                ConfirmEnabled = false,
+                PreviewConfirmScreen = TryNativeCenter(h.ReadAddr(screen, "_previewConfirmButton")),
+                CancelScreen = TryNativeCenter(h.ReadAddr(screen, "_previewCancelButton")),
+                SkipScreen = TryNativeCenter(h.ReadAddr(screen, "_skipButton")),
+                CanSkip = h.ReadBool(screen, "_canSkip"),
+            };
+        }
+
+        List<ulong> cards = grid != 0
+            ? h.ReadListAddrs(h.ReadAddr(grid, "_cards"))
+            : new List<ulong>();
+
+        ulong prefs = h.StructAddress(screen, "_prefs");
+        int min = h.ReadStructInt(CardSelectorPrefsType, prefs, "<MinSelect>k__BackingField", -1);
+        int max = h.ReadStructInt(CardSelectorPrefsType, prefs, "<MaxSelect>k__BackingField", -1);
+        bool cancelable = h.ReadStructBool(CardSelectorPrefsType, prefs, "<Cancelable>k__BackingField");
+        bool prefsRead = prefs != 0 && min >= 0 && max >= 0;
+
+        var selected = new HashSet<ulong>(h.ReadHashSetRefValues(h.ReadAddr(screen, "_selectedCards")));
+        int selectedCount = selected.Count;
+
+        // 网格几何：滚动容器（内容）global transform + 本地尺寸 → 每张卡中心；
+        // 可视区取 NCardGrid 自身矩形（滚动容器是内容层，Position.Y 即滚动量）。
+        float gx = 0f, gy = 0f, sx = 1f, sy = 1f, gridW = 0f, gridH = 0f;
+        float vTop = 0f, vBottom = 0f, vLeft = 0f, vRight = 0f;
+        bool geometry = false;
+        bool viewport = false;
+        int columns = 1;
+        int yOffset = 0;
+        if (grid != 0 && _readNative is not null)
+        {
+            ulong scroll = h.ReadAddr(grid, "_scrollContainer");
+            ulong native = scroll != 0 ? NativeUi.NativePtr(h, scroll) : 0;
+            if (native != 0
+                && NativePositions.TryGlobalTransform(native, _readNative, out gx, out gy, out sx, out sy)
+                && NativePositions.ReadRect(native + NativePositions.OfControlRect, _readNative,
+                    out _, out _, out gridW, out gridH)
+                && gridW > 0 && gridH > 0)
+            {
+                geometry = true;
+                columns = Math.Max(1, (int)((gridW + GridCardPad) / (GridCardW + GridCardPad)));
+                yOffset = h.ReadInt(grid, "<YOffset>k__BackingField");
+            }
+
+            ulong gridNative = NativeUi.NativePtr(h, grid);
+            if (gridNative != 0
+                && NativePositions.TryGlobalTransform(gridNative, _readNative, out float vgx, out float vgy, out float vsx, out float vsy)
+                && NativePositions.ReadRect(gridNative + NativePositions.OfControlRect, _readNative,
+                    out _, out _, out float vw, out float vh)
+                && vw > 0 && vh > 0)
+            {
+                viewport = true;
+                vTop = vgy;
+                vBottom = vgy + vsy * vh;
+                vLeft = vgx;
+                vRight = vgx + vsx * vw;
+            }
+        }
+
+        float containedW = columns * GridCardW + (columns - 1) * GridCardPad;
+        var infos = new List<CardSelectCardInfo>();
+        for (int i = 0; i < cards.Count; i++)
+        {
+            ScreenPoint? point = null;
+            bool visible = false;
+            string direction = "";
+            if (geometry)
+            {
+                int col = i % columns;
+                int row = i / columns;
+                float lx = (gridW - containedW) * 0.5f + GridCardW * 0.5f + col * (GridCardW + GridCardPad);
+                float ly = yOffset + GridTopMargin + GridCardH * 0.5f + row * (GridCardH + GridCardPad);
+                float vx = gx + sx * lx;
+                float vy = gy + sy * ly;
+                if (viewport)
+                {
+                    visible = vy >= vTop + 5 && vy <= vBottom - 5 && vx >= vLeft && vx <= vRight;
+                    direction = vy > vBottom ? "below" : vy < vTop ? "above" : "";
+                }
+                else
+                {
+                    visible = true;
+                }
+                if (visible)
+                    point = NativeUi.ToClient((vx, vy), _window.ClientRect);
+            }
+
+            infos.Add(new CardSelectCardInfo
+            {
+                Index = i,
+                Id = ReadModelEntry(cards[i]),
+                Upgraded = h.ReadInt(cards[i], "_currentUpgradeLevel") > 0,
+                Selected = selected.Contains(cards[i]),
+                Visible = visible,
+                Direction = direction,
+                Screen = point,
+            });
+        }
+
+        ScreenPoint? gridCenter = viewport && geometry
+            ? NativeUi.ToClient(((vLeft + vRight) * 0.5f, (vTop + vBottom) * 0.5f), _window.ClientRect)
+            : null;
+        int? gridTop = viewport ? NativeUi.ToClient((vLeft, vTop), _window.ClientRect)?.Y : null;
+        int? gridBottom = viewport ? NativeUi.ToClient((vLeft, vBottom), _window.ClientRect)?.Y : null;
+
+        return new CardSelectPayload
+        {
+            Kind = kind,
+            MinSelect = min,
+            MaxSelect = max,
+            PrefsRead = prefsRead,
+            Cancelable = cancelable,
+            SelectedCount = selectedCount,
+            // NDeckCardSelectScreen 家族：选满 MaxSelect 即自动弹预览层（OnCardClicked）。
+            PreviewActive = kind.StartsWith("NDeck", StringComparison.Ordinal)
+                            && prefsRead && max > 0 && selectedCount >= max,
+            ConfirmEnabled = prefsRead && min != max && selectedCount >= min,
+            Cards = infos,
+            ConfirmScreen = TryNativeCenter(h.ReadAddr(screen, "_confirmButton")),
+            PreviewConfirmScreen = TryNativeCenter(h.ReadAddr(screen, "_previewConfirmButton")),
+            CancelScreen = TryNativeCenter(h.ReadAddr(screen, "_closeButton")),
+            GridTopY = gridTop,
+            GridBottomY = gridBottom,
+            GridCenter = gridCenter,
+        };
+    }
+
+    // ---- 原生子节点坐标 -----------------------------------------------------
+
+    /// <summary>容器节点的原生子节点中心（顺序即子节点序）。无原生读取能力时返回空列表。</summary>
+    private List<ScreenPoint?> ReadChildrenCenters(ulong container, int expected)
+    {
+        var result = new List<ScreenPoint?>();
+        if (container == 0 || _readNative is null || expected <= 0)
+            return result;
+        ClrReadHelper h = _helper!;
+        ulong native = NativeUi.NativePtr(h, container);
+        foreach (ulong child in NativeUi.Children(native, _readNative, Math.Max(expected, 1)))
+            result.Add(TryNativeCenterOfNative(child));
+        return result;
+    }
+
+    /// <summary>
+    /// 商店槽位中心：槽自身矩形相对可点区域有偏移（rect 从 0,0 铺到 300×422，Hitbox 却以原点为中心），
+    /// 必须点槽内的 "Hitbox" 子节点；读不到再退回槽中心。
+    /// </summary>
+    private List<ScreenPoint?> ReadSlotCenters(ulong container, int expected)
+    {
+        var result = new List<ScreenPoint?>();
+        if (container == 0 || _readNative is null || expected <= 0)
+            return result;
+        ClrReadHelper h = _helper!;
+        ulong native = NativeUi.NativePtr(h, container);
+        foreach (ulong slot in NativeUi.Children(native, _readNative, Math.Max(expected, 1)))
+        {
+            ulong hitbox = NativeUi.FindDescendant(slot, "Hitbox", _readNative, 3);
+            result.Add(TryNativeCenterOfNative(hitbox != 0 ? hitbox : slot));
+        }
+        return result;
+    }
+
+    private ScreenPoint? TrySlotCenter(ulong managedNode)
+    {
+        if (managedNode == 0 || _readNative is null)
+            return null;
+        ClrReadHelper h = _helper!;
+        ulong native = NativeUi.NativePtr(h, managedNode);
+        ulong hitbox = NativeUi.FindDescendant(native, "Hitbox", _readNative, 3);
+        return TryNativeCenterOfNative(hitbox != 0 ? hitbox : native);
+    }
+
+    private string ReadRelicId(ulong relic)
+        => relic == 0 ? "" : ReadModelEntry(relic);
+}

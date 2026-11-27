@@ -36,6 +36,7 @@ public sealed class InputSender
                     continue;
                 }
 
+                BridgeLog.Write($"[input] key {key} vk=0x{vk:X2} hold={holdMs}ms");
                 SendVk(vk, down: true);
                 Thread.Sleep(Math.Max(1, holdMs));
                 SendVk(vk, down: false);
@@ -57,6 +58,7 @@ public sealed class InputSender
                 return;
             }
 
+            BridgeLog.Write($"[input] hold {key} vk=0x{vk:X2} {holdMs}ms");
             SendVk(vk, down: true);
             Thread.Sleep(Math.Max(10, holdMs));
             SendVk(vk, down: false);
@@ -75,6 +77,7 @@ public sealed class InputSender
                 BridgeLog.Write($"[dry] move {x},{y} -> screen {sx},{sy}");
                 return;
             }
+            BridgeLog.Write($"[input] move client={x},{y} screen={sx},{sy}");
             SendMouseMove(sx, sy);
             Thread.Sleep(15);
         }
@@ -93,6 +96,7 @@ public sealed class InputSender
                 return;
             }
 
+            BridgeLog.Write($"[input] click {button} x{clicks} client={x},{y} screen={sx},{sy}");
             SendMouseMove(sx, sy);
             Thread.Sleep(30);
 
@@ -113,6 +117,39 @@ public sealed class InputSender
 
     /// <summary>把光标停在客户区坐标（不点击）。</summary>
     public void Hover(int x, int y) => MoveMouse(x, y);
+
+    /// <summary>在客户区坐标滚动鼠标滚轮（notches&gt;0 向下）。</summary>
+    public void Wheel(int x, int y, int notches)
+    {
+        lock (_lock)
+        {
+            EnsureForeground();
+            var (sx, sy) = ToScreen(x, y);
+            if (_dryRun)
+            {
+                BridgeLog.Write($"[dry] wheel {notches} at {x},{y}");
+                return;
+            }
+
+            BridgeLog.Write($"[input] wheel {notches} client={x},{y} screen={sx},{sy}");
+            SendMouseMove(sx, sy);
+            Thread.Sleep(30);
+            var input = new Native.INPUT
+            {
+                type = Native.INPUT_MOUSE,
+                U = new Native.InputUnion
+                {
+                    mi = new Native.MOUSEINPUT
+                    {
+                        mouseData = unchecked((uint)(notches * 120)),
+                        dwFlags = Native.MOUSEEVENTF_WHEEL,
+                    },
+                },
+            };
+            Native.SendInput(1, new[] { input }, System.Runtime.InteropServices.Marshal.SizeOf<Native.INPUT>());
+            Thread.Sleep(60);
+        }
+    }
 
     private (int X, int Y) ToScreen(int x, int y)
     {

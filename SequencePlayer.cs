@@ -189,6 +189,8 @@ public sealed class SequencePlayer
                 ? DoEndTurn(i, snap, request)
                 : DoPlayStep(i, step, snap, request, seenUids, stepDelay);
             results.Add(r);
+            BridgeLog.Write($"[seq] step={i} status={r.Status} card={r.Card} uid={r.Uid} "
+                            + $"energy={r.EnergyBefore}->{r.EnergyAfter} reason={r.Reason}");
 
             bool bad = r.Status is "failed" or "skipped" or "gone";
             if (bad && request.StopOnFail && !request.DryRun)
@@ -233,6 +235,12 @@ public sealed class SequencePlayer
         if (!snap.InCombat)
         {
             return Fail("skipped", "not in combat");
+        }
+
+        // 怪物回合不出牌：点牌只会触发悬停/无效操作，且容易把下一回合的牌序打乱。
+        if (!snap.PlayerTurn)
+        {
+            return Fail("skipped", "not player turn (enemy acting): refuse to play card");
         }
 
         // ---- 选卡：uid 精确 > card id 首个匹配 > slot 当前序号 ----
@@ -407,12 +415,26 @@ public sealed class SequencePlayer
 
     private StepResult DoEndTurn(int index, CombatSnapshot snap, SequenceRequest request)
     {
-        bool turnBefore = snap.PlayerTurn;
+        int roundBefore = snap.Turn;
+        bool wasPlayerTurn = snap.PlayerTurn;
         int? energyBefore = snap.Player?.Energy;
 
         if (request.DryRun)
         {
             return new StepResult { Step = index, Status = "dry-run", EnergyBefore = energyBefore, Reason = "would end turn (press E)" };
+        }
+
+        // 只有玩家回合才能按 E。否则按键会落进怪物回合：等怪物回合结束→玩家回合开始时
+        // PlayerTurn 翻转会被误判成"结束回合成功"（复盘发现的 bug：把怪物回合当自己回合）。
+        if (!wasPlayerTurn)
+        {
+            return new StepResult
+            {
+                Step = index,
+                Status = "skipped",
+                EnergyBefore = energyBefore,
+                Reason = "not player turn (enemy acting): refuse to press end turn",
+            };
         }
 
         try
@@ -425,6 +447,7 @@ public sealed class SequencePlayer
         }
 
         int polls = Math.Max(1, EndTurnTimeoutMs / Math.Max(1, PollIntervalMs));
+        bool sawEnemyTurn = false;
         for (int i = 0; i < polls; i++)
         {
             _sleep(PollIntervalMs);
@@ -433,7 +456,24 @@ public sealed class SequencePlayer
             {
                 continue; // 瞬时读失败不打断等待。
             }
-            if (s.PlayerTurn != turnBefore)
+            if (!s.InCombat)
+            {
+                // 结束回合后战斗直接结束（例如持续伤害击杀），视为成功。
+                return new StepResult
+                {
+                    Step = index,
+                    Status = "ended",
+                    EnergyBefore = energyBefore,
+                    EnergyAfter = s.Player?.Energy,
+                };
+            }
+            if (!s.PlayerTurn)
+            {
+                sawEnemyTurn = true;
+                continue;
+            }
+            // 判定标准：回到玩家回合且轮次号前进（RoundNumber 每轮 +1）。
+            if (s.Turn > roundBefore)
             {
                 return new StepResult
                 {
@@ -451,7 +491,8 @@ public sealed class SequencePlayer
             Step = index,
             Status = "failed",
             EnergyBefore = energyBefore,
-            Reason = $"end turn timeout ({EndTurnTimeoutMs}ms): playerTurn unchanged",
+            Reason = $"end turn timeout ({EndTurnTimeoutMs}ms): round still {roundBefore}"
+                     + (sawEnemyTurn ? " (enemy turn started but next round never arrived)" : " (no reaction to end turn key)"),
         };
     }
 

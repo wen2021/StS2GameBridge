@@ -20,6 +20,10 @@
 | 全量战斗快照 | ✅ | `GET /api/state` / CLI `state`：手牌 id/费用/当前费用/伤害/目标类型/关键词、敌人血量/意图/buff、能量、牌堆 |
 | 敌人定位 | ✅ | `GET /api/enemies`：客户区坐标，`screenSource=native`（Godot 原生内存实测标定） |
 | 批量顺序出牌 | ✅ | `POST /api/action/play-sequence` / CLI `seq`：uid>id>slot 解析、目标策略、每步重读+验证 |
+| 全流程快照 | ✅ | `GET /api/run` / CLI `run`：屏幕判别（combat/rewards/map/event/card_reward/…）+ run 元信息 + 各屏负载 |
+| 奖励屏读/选/跳过 | ✅ | `pick-reward` / `skip-rewards` / `pick-card-reward`：按钮坐标按对象地址对齐，点后重读验证 |
+| 决策视图 + 语义动作 | ✅ | `GET /api/observe`（phase + 选项 id，无坐标）/ `POST /api/act {"id":...}`：决策代码不碰页面细节 |
+| 地图有向图 + 选点 | ✅ | `GET /api/map`（70 节点/85 边，一份快照出全图）/ `act {"id":"map:3,6"}`（只点可走节点） |
 | 单步操作 | ✅ | select / play-at / endturn / confirm / cancel / map / keys |
 | 找窗口 / 切前台 / 截屏 | ✅ | status / focus / capture |
 | 安全保护 | ✅ | 切不到前台**拒绝发送输入**；快照读失败拒绝执行；验证失败右键清理（不按 Escape，避免误开暂停菜单） |
@@ -50,6 +54,12 @@ dotnet tools\GameBridge\bin\Release\net10.0-windows\GameBridge.dll serve --port 
 # CLI
 dotnet ...GameBridge.dll state                 # 全量战斗快照 JSON
 dotnet ...GameBridge.dll enemies               # 敌人 + 屏幕坐标
+dotnet ...GameBridge.dll run                   # 全流程快照 JSON
+dotnet ...GameBridge.dll observe               # 决策视图（phase + 选项 id）
+dotnet ...GameBridge.dll act reward:gold:0     # 语义动作（act skip / act card:1 / act play:<uid> enemy:<uid>）
+dotnet ...GameBridge.dll pick-reward 0         # 领第 0 项奖励（重读定位+验证）
+dotnet ...GameBridge.dll skip-rewards          # 跳过整套奖励 / 点 proceed 退出
+dotnet ...GameBridge.dll pick-card-reward 1    # 选卡屏选第 1 张
 dotnet ...GameBridge.dll seq '{\"steps\":[{\"card\":\"STRIKE_IRONCLAD\",\"target\":\"first\"},{\"endTurn\":true}]}'
 dotnet ...GameBridge.dll seq plan.json         # 也接受 json 文件
 dotnet ...GameBridge.dll capture --out captures\now.png --focus
@@ -142,6 +152,107 @@ POST /api/action/endturn | confirm | cancel | map
 POST /api/action/keys       {"keys":["1","Down"],"gapMs":120}
 ```
 
+### 全流程 / 奖励屏（P1）
+
+```
+GET  /api/run                          屏幕判别 + run 元信息 + 各屏负载（结构见 docs/bridge-state-api.md §6）
+POST /api/action/pick-reward           {"index":0}
+POST /api/action/skip-rewards          {}
+POST /api/action/pick-card-reward      {"index":1}
+```
+
+```jsonc
+{
+  "screen": "rewards",                 // boot/logo/menu/map/combat/combat_post/event/rewards/card_reward/…
+  "flags": { "transition": false, "roomMismatch": false, "combatMismatch": false, "rewardsComplete": false },
+  "run": { "seed": "642NHMBPKMXT", "actIndex": 0, "actFloor": 2, "netMode": "singleplayer" },
+  "player": { "hp": 68, "maxHp": 80, "gold": 117, "relics": [...], "potions": [...], "deck": [...] },
+  "ui": { "proceed": { "x": 1217, "y": 579 } },
+  "rewards": {
+    "setId": 3, "buttonsLeft": 2,
+    "items": [ { "index": 0, "type": "gold", "gold": 18, "taken": false, "clickable": true,
+                 "screen": { "x": 680, "y": 439 } } ]
+  }
+}
+```
+
+- 奖励项与 UI 按钮**按 Reward 对象地址对齐**（领取后按钮移除、模型项保留 `taken=true`，序号会错位）。
+- 奖励全领完时奖励栈已空，但屏幕仍是 `rewards` → `skip-rewards` 用 `ui.proceed`（`_proceedButton`）退出。
+- 选卡屏 `cardReward.options[i].screen` 取 holder 的 `Hitbox` 后代（holder 自身 0×0）。
+
+### 事件 / 商店 / 休息 / 宝箱（P3）
+
+`/api/run` 在对应 screen 时附带 `event` / `shop` / `rest` / `treasure` 负载（结构见
+`docs/bridge-state-api.md §12~§15`），语义全部来自模型字段，坐标来自原生矩形：
+
+| 屏 | 语义来源 | 坐标来源 |
+|---|---|---|
+| event | `EventModel._currentOptions`（`EventOption`） | `NEventLayout._optionsContainer` 原生子节点（custom 布局退回堆枚举） |
+| shop | `MerchantInventory` 五类条目列表（未开架只给 `shop:open`） | 各分类容器原生子节点的 `Hitbox` 子节点中心 |
+| rest | `RestSiteSynchronizer._restSites[local].options` | `NRestSiteRoom._choicesContainer` 原生子节点 |
+| treasure | `NTreasureRoom` 阶段字段 + `TreasureRoomRelicSynchronizer.CurrentRelics` | `_chestButton` / `_holdersInUse` / `_proceedButton` |
+
+注意：休息处的 `enabled` 取自 `NRestSiteButton._isUnclickable`（`IsEnabled` 是计算属性无背衬字段），
+该屏读取含一次堆枚举（几百 ms）；其余三屏不扫描。
+
+### 选卡屏 card_select（P4）
+
+`screen=card_select` 时 `/api/run` 附带 `cardSelect`（结构见 `docs/bridge-state-api.md §17`）。
+**刻意不读屏**：候选牌 = `NCardGrid._cards`（`List<CardModel>`，顺序即显示序）、
+已选 = `NDeckCardSelectScreen._selectedCards`（`HashSet<CardModel>`）、
+约束 = `_prefs`（`CardSelectorPrefs` 内联 struct 的 Min/Max/Cancelable）。
+
+点击坐标不遍历卡牌节点，按 `NCardGrid.UpdateGridPositions` 公式算：
+`cardSize = 300×422 × smallScale(0.8)`、`CardPadding=40`、`columns=(scrollW+40)/(cardW+40)`；
+可视区取 `NCardGrid` 自身矩形，不可见时 `direction=above|below` → `act` 内部滚轮滚动后重读。
+选满 `maxSelect` 时 `NDeck*` 家族自动进预览层（`previewActive=true`），确认要点 `%PreviewConfirm`。
+
+整组选牌屏（`NChooseABundleSelectionScreen`，Neow 卷轴箱）：`cardSelect.bundles` 给每组卡的 id 列表与中心，
+`card_select:<i>` 选组、`card_select:confirm` 确认；组坐标优先取 `_bundleRow` 的原生子节点。
+
+### 药水 potion（P4）
+
+`/api/run` 常驻 `potionSlots`（槽位 id + 坐标；popup 打开时附带 Use/Discard 按钮坐标）。
+动作 `potion:use:<slot>` / `potion:discard:<slot>`：点槽位 → 等 popup → 点按钮 → 轮询药水数减少。
+需要瞄准的药水（`AnyEnemy`/`TargetedNoCreature`/可投掷友方）会自动进入瞄准并点目标：
+`{"id":"potion:use:0","target":"0"}` 指定敌人槽位，缺省取第一个有坐标的存活敌人；`run.targeting` 暴露瞄准态。
+
+### 三选一遗物 / 终局（P4）
+
+- `screen=relic_select`：`relicSelect.relics[]`（`_relics` + `_relicRow` 子节点坐标）、`skipScreen`；
+  动作为 `relic:<i>` / `relic:skip`。
+- `screen=game_over`：`gameOver` 给 `%ContinueButton`/`%ViewRunButton`/`%MainMenuButton` 坐标，结局看 `end.win`；
+  动作为 `game_over:continue|view_run|main_menu`。
+
+### 决策层（决策代码只碰语义）
+
+```
+GET  /api/map                          整张地图有向图（nodes/edges/current/reachable/flags，节点带屏幕坐标）
+GET  /api/observe                      phase + options(id) + waiting，不含坐标
+POST /api/act                          {"id":"map:0,2"} / {"id":"reward:gold:0"} / {"id":"skip"} / {"id":"card:1"}
+                                       {"id":"event:0"} / {"id":"shop:open"} / {"id":"shop:2"} / {"id":"shop:leave"}
+                                       {"id":"rest:HEAL"} / {"id":"rest:skip"}
+                                       {"id":"treasure:open"} / {"id":"treasure:relic:0"}
+                                       {"id":"treasure:skip"} / {"id":"treasure:proceed"}
+                                       {"id":"card_select:3"} / {"id":"card_select:confirm"} / {"id":"card_select:cancel"} / {"id":"card_select:skip"}
+                                       {"id":"potion:use:0"} / {"id":"potion:discard:1"}
+                                       {"id":"relic:0"} / {"id":"relic:skip"}
+                                       {"id":"game_over:continue"} / {"id":"game_over:main_menu"}
+                                       {"id":"play":<cardUid>,"target":"enemy:<uid>"} / {"id":"endturn"}
+```
+
+```jsonc
+// observe
+{ "phase": "reward_choice", "waiting": false, "supported": true,
+  "options": [ { "id": "reward:gold:0", "kind": "reward", "data": { "gold": 18 } } ],
+  "also":    [ { "id": "skip" } ],
+  "player":  { "hp": 68, "gold": 117, "deck": [...] }, "run": { "actFloor": 2 } }
+```
+
+决策循环就一行：`o = observe(); act(o.options[best].id)`。
+`waiting:true`（过渡/敌回合/combat_post）唯一正确反应是隔 `retryAfterMs` 再读。
+相位表与 id 规则见 `docs/bridge-state-api.md §8/§9`。
+
 ## 出牌释放的真实机制（反编译 + 活体验证）
 
 游戏按「最近输入设备」切换两种出牌 UI：
@@ -172,6 +283,17 @@ POST /api/action/keys       {"keys":["1","Down"],"gapMs":120}
 ```
 GameBridge/
   ClrmdStateReader.cs      ClrMD 只读快照（懒附加/重附加、字段缓存、撕裂重读）
+  ClrmdStateReader.Run.cs  /api/run：D1~D10 屏幕判别 + run 元信息/玩家/房间/奖励/选卡/局终负载
+  ClrmdStateReader.Screens.cs  事件/商店/休息/宝箱四屏读取（P3）
+  ClrmdStateReader.Map.cs  /api/map：整张有向图
+  RunSnapshot.cs           全流程快照契约 + IRunStateReader
+  ScreenPayloads.cs        各屏负载契约（Event/Shop/Rest/Treasure/CardSelect/Potion/RelicSelect/GameOver）
+  ObserveView.cs           /api/observe：快照 → 决策视图（phase + 语义 option id，剥掉坐标）
+  DecisionActions.cs       /api/act：语义 id → 执行层（校验相位/选项后调对应 Actions）
+  ScreenActions.cs         各屏语义动作（事件/商店/休息/宝箱/选卡/药水/遗物/终局；重读定位+重读验证）
+  ActionOutcome.cs         动作结果契约（ok/status/reason + 调试坐标）
+  NativeUi.cs              托管节点→NativePtr→矩形中心（Hitbox 后代兜底）
+  RunActions.cs            奖励屏选/跳过、选卡屏选卡（重读定位+重读验证）
   StateReading/            底层读取助手（List/Dictionary/decimal/Nullable…）
   NativePositions.cs       Godot 4.5.1 原生坐标（parent 链累加 + CenterPos/Hitbox）
   CardCatalog.cs           726 张卡属性目录（v0.114.0 反编译生成）
@@ -188,7 +310,27 @@ GameBridge/
 - 原生坐标标定：[docs/native-coords.md](../../docs/native-coords.md)（Godot 4.5.1 偏移表 + 验证截图）
 - 卡牌目录报告：[docs/card-catalog.md](../../docs/card-catalog.md)
 - API 契约：[docs/bridge-state-api.md](../../docs/bridge-state-api.md)
-- 测试：`tools/SeqTest`（63 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
+- 阶段与待办：[docs/handoff-fullrun-api.md](../../docs/handoff-fullrun-api.md)
+- **二次开发指南：[agent.md](../../agent.md)**（架构、代码地图、新增一屏步骤、已知坑）
+- 测试：`tools/SeqTest`（143 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
+
+## 运行日志
+
+所有操作落 `gamebridge.log`（默认与 dll 同目录；可用环境变量 `GAMEBRIDGE_LOG` 改路径）：
+
+| 前缀 | 内容 |
+|---|---|
+| `[cli]` | 每条 CLI 命令与参数 |
+| `[http]` | 每个 HTTP 请求：method/path/body（截断）/状态码/耗时 |
+| `[act]` | 每个语义动作：id/target → ok/status/屏幕迁移/点击坐标/原因 |
+| `[seq]` | 批量出牌每一步：status/卡/uid/能量变化/原因 |
+| `[input]` | 每次真实输入：键(vk/按住时长)、点击(客户区+屏幕坐标)、移动 |
+
+CLI 非 `serve` 命令只写文件、不回显，保证 stdout 只有结果 JSON。
+
+**结束回合纪律**：`endturn` 只在 `playerTurn=true` 时按 E；成功判定必须是“回到玩家回合且
+`RoundNumber` 前进”。旧实现只比较 `PlayerTurn` 前后不同，会把“怪物回合结束→玩家回合开始”
+误判成结束回合成功（怪物回合当自己回合），并可能整回合空过。
 
 ## 已知限制
 
@@ -199,9 +341,14 @@ GameBridge/
 5. **意图伤害读闭包基础值**：动态委托的怪读不到数值时给 0（类型仍准确）。
 6. **名称暂为 id**：本地化文本表后续可接（键规则已知：`cards` 表 + `ID.title`）。
 7. 多人局里读的是**本地玩家**视角（LocalContext.NetId 匹配）。
+8. **只读视图未输出内容**：`deck_view` / `card_pile` / `simple_cards_view` 只判别，不给牌列表（TODO T5）。
+9. **两屏待活体验证**：`relic_select`、`game_over` 已实现并单测，但当前局还没遇到真屏（TODO T2/T3）。
+10. **个别读取偏慢**：事件 custom 布局退化为全堆扫描 `NEventOptionButton`；休息屏可点性需枚举
+    `NRestSiteButton`（几百 ms）。不要放进高频轮询。
+11. **P5 未做**：跨屏连续动作（奖励屏一口气打到下一场战斗）尚未整体冒烟（TODO T1）。
 
 ## 下一步
 
-状态 + 执行都齐了，自动出牌策略可以完全跑在本进程里：
-读快照 → 评分（斩杀/保命/效率）→ 生成 steps → `play-sequence`。
-对游戏来说就是「一个人在按键盘」，联机模组校验完全不受影响。
+见 [docs/handoff-fullrun-api.md](../../docs/handoff-fullrun-api.md) 的「待办 TODO（T1–T9）」：P5 全流程冒烟、
+`relic_select`/`game_over` 活体验证、指向药水端到端复验、只读视图、`accept-rewards`（OPT-3）、稳定性回归。
+二次开发从 [agent.md](../../agent.md) 开始。

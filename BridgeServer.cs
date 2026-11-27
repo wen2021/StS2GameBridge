@@ -35,6 +35,9 @@ public sealed class BridgeServer : IDisposable
     private readonly GameActions _actions;
     private readonly IStateReader _state;
     private readonly SequencePlayer _sequence;
+    private readonly IRunStateReader? _run;
+    private readonly RunActions? _runActions;
+    private readonly DecisionActions? _decisions;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly JsonSerializerOptions _json = new()
@@ -45,13 +48,21 @@ public sealed class BridgeServer : IDisposable
     };
     private static readonly JsonSerializerOptions BodyJson = new() { PropertyNameCaseInsensitive = true };
 
-    public BridgeServer(GameWindow window, InputSender input, GameActions actions, IStateReader state, int port)
+    public BridgeServer(GameWindow window, InputSender input, GameActions actions, IStateReader state, int port,
+        IRunStateReader? run = null)
     {
         _window = window;
         _input = input;
         _actions = actions;
         _state = state;
         _sequence = new SequencePlayer(state, new GameActionsExecutor(actions, input, window));
+        _run = run;
+        _runActions = run is null ? null : new RunActions(run, input);
+        _decisions = run is null
+            ? null
+            : new DecisionActions(run, state, _runActions!, _sequence,
+                run is IMapReader mapReader ? new MapActions(mapReader, input) : null,
+                new ScreenActions(run, input));
         _listener = new TcpListener(IPAddress.Loopback, port);
         Port = port;
     }
@@ -101,7 +112,10 @@ public sealed class BridgeServer : IDisposable
                     return;
                 }
 
+                long started = Environment.TickCount64;
                 var (status, payload) = Dispatch(request);
+                BridgeLog.Write($"[http] {request.Method} {request.Path} body={Shorten(request.Body)} "
+                                + $"-> {status} ({Environment.TickCount64 - started}ms)");
                 var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, _json));
                 var header = $"HTTP/1.1 {status}\r\n" +
                              "Content-Type: application/json; charset=utf-8\r\n" +
@@ -240,6 +254,13 @@ public sealed class BridgeServer : IDisposable
                             "GET /api/state",
                             "GET /api/enemies",
                             "POST /api/action/play-sequence",
+                            "GET /api/run",
+                            "GET /api/map",
+                            "GET /api/observe",
+                            "POST /api/act",
+                            "POST /api/action/pick-reward",
+                            "POST /api/action/skip-rewards",
+                            "POST /api/action/pick-card-reward",
                         },
                     });
 
@@ -416,6 +437,64 @@ public sealed class BridgeServer : IDisposable
                     return (200, _sequence.Play(seq));
                 }
 
+                case "/api/run":
+                {
+                    if (_run is null)
+                    {
+                        return (200, new { ok = false, error = "run reader not configured" });
+                    }
+                    // 快照自带 ok/error；读取失败不返回半真半假数据。
+                    return (200, _run.ReadRun());
+                }
+
+                case "/api/map":
+                {
+                    if (_run is not IMapReader mapReader)
+                    {
+                        throw new InvalidOperationException("map reader not configured");
+                    }
+                    MapSnapshot map = mapReader.ReadMap();
+                    return map.Ok ? (200, map) : (400, map);
+                }
+
+                case "/api/observe":
+                {
+                    if (_run is null)
+                    {
+                        return (200, ObserveSnapshot.Failure("run reader not configured"));
+                    }
+                    return (200, ObserveView.Build(_run.ReadRun()));
+                }
+
+                case "/api/act":
+                {
+                    if (_decisions is null)
+                    {
+                        throw new InvalidOperationException("decision layer not configured (run reader missing)");
+                    }
+                    var args = ParseBody(request.Body);
+                    string id = GetString(args, "id") ?? throw new ArgumentException("缺少 id");
+                    string? target = GetString(args, "target");
+                    return (200, _decisions.Act(id, target));
+                }
+
+                case "/api/action/pick-reward":
+                {
+                    var args = ParseBody(request.Body);
+                    int index = GetInt(args, "index") ?? throw new ArgumentException("缺少 index");
+                    return (200, RequireRunActions().PickReward(index));
+                }
+
+                case "/api/action/skip-rewards":
+                    return (200, RequireRunActions().SkipRewards());
+
+                case "/api/action/pick-card-reward":
+                {
+                    var args = ParseBody(request.Body);
+                    int index = GetInt(args, "index") ?? throw new ArgumentException("缺少 index");
+                    return (200, RequireRunActions().PickCardReward(index));
+                }
+
                 default:
                     return (404, new { ok = false, error = "unknown endpoint: " + path });
             }
@@ -424,6 +503,20 @@ public sealed class BridgeServer : IDisposable
         {
             return (400, new { ok = false, error = e.Message });
         }
+    }
+
+    private RunActions RequireRunActions()
+        => _runActions ?? throw new InvalidOperationException("run actions not configured (reader missing)");
+
+    /// <summary>日志里截断请求体，避免整段 JSON 刷屏。</summary>
+    private static string Shorten(string? body, int max = 240)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return "-";
+        }
+        string flat = body.ReplaceLineEndings(" ").Trim();
+        return flat.Length <= max ? flat : flat[..max] + "...";
     }
 
     private static Dictionary<string, JsonElement> ParseBody(string? body)

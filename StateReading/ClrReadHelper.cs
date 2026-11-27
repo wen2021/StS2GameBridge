@@ -108,6 +108,12 @@ internal sealed class ClrReadHelper
         return f is null ? 0ul : f.Read<ulong>(addr, interior: false);
     }
 
+    public long ReadLong(ulong addr, string field)
+    {
+        ClrInstanceField? f = Field(TypeOf(addr), field);
+        return f is null ? 0L : f.Read<long>(addr, interior: false);
+    }
+
     public bool ReadBool(ulong addr, string field)
     {
         ClrInstanceField? f = Field(TypeOf(addr), field);
@@ -133,6 +139,33 @@ internal sealed class ClrReadHelper
     {
         ClrInstanceField? f = Field(TypeOf(addr), field);
         return f?.ReadString(addr, interior: false);
+    }
+
+    // ---- 内联值类型（struct 字段）------------------------------------------
+
+    /// <summary>值类型字段的数据地址（无对象头）；字段缺失返回 0。</summary>
+    public ulong StructAddress(ulong addr, string field)
+    {
+        ClrInstanceField? f = Field(TypeOf(addr), field);
+        return f is null ? 0 : f.GetAddress(addr);
+    }
+
+    /// <summary>按声明类型读内联 struct 的 int 字段（structAddr 来自 <see cref="StructAddress"/>）。</summary>
+    public int ReadStructInt(string typeFullName, ulong structAddr, string field, int fallback = 0)
+    {
+        if (structAddr == 0)
+            return fallback;
+        ClrInstanceField? f = GetType(typeFullName)?.GetFieldByName(field);
+        return f is null ? fallback : f.Read<int>(structAddr, interior: true);
+    }
+
+    /// <summary>按声明类型读内联 struct 的 bool 字段。</summary>
+    public bool ReadStructBool(string typeFullName, ulong structAddr, string field, bool fallback = false)
+    {
+        if (structAddr == 0)
+            return fallback;
+        ClrInstanceField? f = GetType(typeFullName)?.GetFieldByName(field);
+        return f is null ? fallback : f.Read<bool>(structAddr, interior: true);
     }
 
     // ---- 静态字段 -----------------------------------------------------------
@@ -226,6 +259,24 @@ internal sealed class ClrReadHelper
         if (!hv.Read<bool>(vt.Address, interior: true))
             return null;
         return vf.Read<uint>(vt.Address, interior: true);
+    }
+
+    /// <summary>Nullable&lt;int&gt;（如 AbstractRoom.&lt;Id&gt;）：hasValue=false 返回 null。</summary>
+    public int? ReadNullableInt(ulong addr, string field)
+    {
+        ClrInstanceField? f = Field(TypeOf(addr), field);
+        if (f is null)
+            return null;
+        ClrValueType vt = f.ReadStruct(addr, interior: false);
+        if (!vt.IsValid || vt.Type is null)
+            return null;
+        ClrInstanceField? hv = vt.Type.GetFieldByName("hasValue");
+        ClrInstanceField? vf = vt.Type.GetFieldByName("value");
+        if (hv is null || vf is null)
+            return null;
+        if (!hv.Read<bool>(vt.Address, interior: true))
+            return null;
+        return vf.Read<int>(vt.Address, interior: true);
     }
 
     // ---- List<T>（_items + _size；撕裂校验）---------------------------------
@@ -398,6 +449,201 @@ internal sealed class ClrReadHelper
                 continue; // 空/已删除槽 key 为 null
             ulong valPtr = BinaryPrimitives.ReadUInt64LittleEndian(buf.AsSpan(b + valOff, 8));
             result.Add((ReadStringAt(keyPtr) ?? "<null>", valPtr));
+        }
+        return result;
+    }
+
+    // ---- List<struct{int,int}>（MapCoord 等值类型元素）--------------------
+
+    /// <summary>读 List&lt;TStruct&gt;，TStruct 为含两个 int 字段的值类型（如 MapCoord.col/row）。</summary>
+    public List<(int A, int B)> ReadStructList2Int(ulong listAddr, string fieldA, string fieldB)
+    {
+        var result = new List<(int, int)>();
+        if (listAddr == 0)
+            return result;
+
+        int size = ReadInt(listAddr, "_size");
+        ulong itemsAddr = ReadAddr(listAddr, "_items");
+        if (size < 0)
+            throw new TornReadException($"negative struct list _size={size}");
+        if (size == 0)
+            return result;
+        if (itemsAddr == 0)
+            throw new TornReadException("struct list _items null with _size>0");
+
+        ClrObject itemsObj = _heap.GetObject(itemsAddr);
+        if (!itemsObj.IsValid || !itemsObj.IsArray)
+            throw new TornReadException("struct list _items is not a valid array");
+        ClrArray arr = itemsObj.AsArray();
+        if (size > arr.Length)
+            throw new TornReadException($"struct list _size={size} > array length={arr.Length}");
+
+        ClrType? elemType = arr.Type.ComponentType;
+        int elemSize = arr.Type.ComponentSize;
+        if (elemType is null || elemSize <= 0)
+            throw new TornReadException("struct list element type unavailable");
+        ClrInstanceField? fa = elemType.GetFieldByName(fieldA);
+        ClrInstanceField? fb = elemType.GetFieldByName(fieldB);
+        if (fa is null || fb is null)
+            throw new TornReadException($"struct fields {fieldA}/{fieldB} not found on {elemType.Name}");
+        int offA = fa.Offset, offB = fb.Offset;
+
+        ulong first = arr.Type.GetArrayElementAddress(itemsAddr, 0);
+        byte[] buf = new byte[size * elemSize];
+        if (_reader.Read(first, buf) != buf.Length)
+            throw new TornReadException("short read on struct list elements");
+        for (int i = 0; i < size; i++)
+        {
+            int b = i * elemSize;
+            result.Add((
+                BinaryPrimitives.ReadInt32LittleEndian(buf.AsSpan(b + offA, 4)),
+                BinaryPrimitives.ReadInt32LittleEndian(buf.AsSpan(b + offB, 4))));
+        }
+
+        if (ReadInt(listAddr, "_size") != size || ReadAddr(listAddr, "_items") != itemsAddr)
+            throw new TornReadException("struct list mutated during read");
+        return result;
+    }
+
+    // ---- Dictionary<struct{int,int}, TRef>（MapCoord → NMapPoint 等）-------
+
+    /// <summary>
+    /// 枚举 Dictionary&lt;TStruct, TRef&gt;（key 为含两个 int 的值类型、value 为引用类型）。
+    /// 地图生成后不再增删，因此 <c>_freeCount==0</c> 时全部 entry 视为有效；有删除时按 hashCode==-1 跳过。
+    /// </summary>
+    public List<(int A, int B, ulong Value)> ReadDictStruct2IntRefValue(
+        ulong dictAddr, string keyA, string keyB, out bool countMismatch)
+    {
+        countMismatch = false;
+        var result = new List<(int, int, ulong)>();
+        if (dictAddr == 0)
+            return result;
+
+        int count = ReadInt(dictAddr, "_count");
+        int freeCount = ReadInt(dictAddr, "_freeCount");
+        ulong entriesAddr = ReadAddr(dictAddr, "_entries");
+        if (count <= 0 || entriesAddr == 0)
+            return result;
+
+        ClrObject entriesObj = _heap.GetObject(entriesAddr);
+        if (!entriesObj.IsValid || !entriesObj.IsArray)
+            throw new TornReadException("dict _entries is not a valid array");
+        ClrArray arr = entriesObj.AsArray();
+        ClrType? entryType = arr.Type.ComponentType;
+        int entrySize = arr.Type.ComponentSize;
+        if (entryType is null || entrySize <= 0)
+            throw new TornReadException("dict entry type unavailable");
+
+        ClrInstanceField? keyField = entryType.GetFieldByName("key");
+        ClrInstanceField? valueField = entryType.GetFieldByName("value");
+        if (keyField?.Type is null || valueField is null)
+            throw new TornReadException("dict entry key/value fields missing");
+        ClrInstanceField? hashField = entryType.GetFieldByName("hashCode");
+
+        ClrInstanceField? ka = keyField.Type.GetFieldByName(keyA);
+        ClrInstanceField? kb = keyField.Type.GetFieldByName(keyB);
+        if (ka is null || kb is null)
+            throw new TornReadException($"dict key fields {keyA}/{keyB} not found on {keyField.Type.Name}");
+
+        int keyOff = keyField.Offset, valOff = valueField.Offset, hashOff = hashField?.Offset ?? 0;
+        int offA = ka.Offset, offB = kb.Offset;
+        int scan = Math.Min(count, arr.Length);
+
+        ulong first = arr.Type.GetArrayElementAddress(entriesAddr, 0);
+        byte[] buf = new byte[scan * entrySize];
+        if (_reader.Read(first, buf) != buf.Length)
+            throw new TornReadException("short read on dict entries");
+        for (int i = 0; i < scan; i++)
+        {
+            int b = i * entrySize;
+            if (freeCount > 0)
+            {
+                int hash = BinaryPrimitives.ReadInt32LittleEndian(buf.AsSpan(b + hashOff, 4));
+                if (hash == -1)
+                    continue; // 已删除槽
+            }
+            int a = BinaryPrimitives.ReadInt32LittleEndian(buf.AsSpan(b + keyOff + offA, 4));
+            int bb = BinaryPrimitives.ReadInt32LittleEndian(buf.AsSpan(b + keyOff + offB, 4));
+            ulong val = BinaryPrimitives.ReadUInt64LittleEndian(buf.AsSpan(b + valOff, 8));
+            if (val == 0)
+                continue;
+            result.Add((a, bb, val));
+        }
+
+        if (freeCount >= 0 && result.Count != count - freeCount)
+            countMismatch = true;
+        return result;
+    }
+
+    // ---- HashSet<TRef>（MapPoint 等引用类型元素）--------------------------
+
+    /// <summary>读 HashSet&lt;TRef&gt; 的元素对象地址（.NET 9 Entry{int HashCode; int Next; T Value;}）。</summary>
+    public List<ulong> ReadHashSetRefValues(ulong setAddr)
+    {
+        var result = new List<ulong>();
+        if (setAddr == 0)
+            return result;
+        int count = ReadInt(setAddr, "_count");
+        ulong entriesAddr = ReadAddr(setAddr, "_entries");
+        if (entriesAddr == 0)
+            entriesAddr = ReadAddr(setAddr, "_slots");
+        if (count <= 0 || entriesAddr == 0)
+            return result;
+
+        ClrObject entriesObj = _heap.GetObject(entriesAddr);
+        if (!entriesObj.IsValid || !entriesObj.IsArray)
+            throw new TornReadException("hashset entries is not a valid array");
+        ClrArray arr = entriesObj.AsArray();
+        ClrType? entryType = arr.Type.ComponentType;
+        int entrySize = arr.Type.ComponentSize;
+        if (entryType is null || entrySize <= 0)
+            throw new TornReadException("hashset entry type unavailable");
+
+        ClrInstanceField? hashField = entryType.GetFieldByName("HashCode") ?? entryType.GetFieldByName("hashCode");
+        ClrInstanceField? valueField = entryType.GetFieldByName("Value") ?? entryType.GetFieldByName("value");
+        if (hashField is null || valueField is null)
+            throw new TornReadException($"hashset entry fields missing on {entryType.Name}");
+        int hashOff = hashField.Offset, valOff = valueField.Offset;
+
+        ulong first = arr.Type.GetArrayElementAddress(entriesAddr, 0);
+        byte[] buf = new byte[arr.Length * entrySize];
+        int got = _reader.Read(first, buf);
+        int scan = got / entrySize;
+        for (int i = 0; i < scan && result.Count < count; i++)
+        {
+            int b = i * entrySize;
+            if (BinaryPrimitives.ReadInt32LittleEndian(buf.AsSpan(b + hashOff, 4)) == 0)
+                continue; // 空槽
+            ulong val = BinaryPrimitives.ReadUInt64LittleEndian(buf.AsSpan(b + valOff, 8));
+            if (val != 0)
+                result.Add(val);
+        }
+        return result;
+    }
+
+    // ---- 堆枚举（按类型找实例；用于 Godot 子节点没有托管列表的场景）--------
+
+    /// <summary>
+    /// 枚举堆上某类型的实例地址。可选按引用字段过滤（如 NEventOptionButton._event == 事件地址）。
+    /// 代价 = 一次整堆扫描（大会话可能几百 ms），仅在各屏首次定位按钮时调用。
+    /// </summary>
+    public List<ulong> FindInstances(string typeFullName, string? refField = null, ulong refValue = 0, int max = 0)
+    {
+        var result = new List<ulong>();
+        ClrType? type = _sts2?.GetTypeByName(typeFullName);
+        if (type is null)
+            return result;
+
+        ulong mt = type.MethodTable;
+        foreach (ClrObject obj in _heap.EnumerateObjects())
+        {
+            if (!obj.IsValid || obj.Type is null || obj.Type.MethodTable != mt)
+                continue;
+            if (refField is not null && ReadAddr(obj.Address, refField) != refValue)
+                continue;
+            result.Add(obj.Address);
+            if (max > 0 && result.Count >= max)
+                break;
         }
         return result;
     }

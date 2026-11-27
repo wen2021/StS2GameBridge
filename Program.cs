@@ -16,6 +16,10 @@ var bodyJson = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
 string command = args.Length > 0 ? args[0].ToLowerInvariant() : "serve";
 int argIndex = 1;
 
+// CLI 模式下 stdout 只留结果 JSON（日志全落文件）；serve 模式保留控制台回显。
+BridgeLog.EchoToConsole = command == "serve";
+BridgeLog.Write($"[cli] {string.Join(' ', args)}");
+
 switch (command)
 {
     case "serve":
@@ -37,7 +41,7 @@ switch (command)
 
         window.Refresh();
         var stateReader = new ClrmdStateReader(window);
-        using var server = new BridgeServer(window, input, actions, stateReader, port);
+        using var server = new BridgeServer(window, input, actions, stateReader, port, stateReader);
         server.Start();
         Console.WriteLine("按 Ctrl+C 退出。");
         var exit = new ManualResetEventSlim();
@@ -181,6 +185,106 @@ switch (command)
         return 0;
     }
 
+    case "run":
+    {
+        var reader = new ClrmdStateReader(window);
+        var snap = reader.ReadRun();
+        Console.WriteLine(JsonSerializer.Serialize(snap, jsonOpts));
+        return snap.Ok ? 0 : 1;
+    }
+
+    case "observe":
+    {
+        var reader = new ClrmdStateReader(window);
+        var snap = ObserveView.Build(reader.ReadRun());
+        Console.WriteLine(JsonSerializer.Serialize(snap, jsonOpts));
+        return snap.Ok ? 0 : 1;
+    }
+
+    case "mapinfo":
+    {
+        var reader = new ClrmdStateReader(window);
+        var map = reader.ReadMap();
+        Console.WriteLine(JsonSerializer.Serialize(map, jsonOpts));
+        return map.Ok ? 0 : 1;
+    }
+
+    case "heapbench":
+    {
+        if (argIndex >= args.Length)
+        {
+            Console.Error.WriteLine("用法: GameBridge heapbench <类型全名> [max]");
+            return 2;
+        }
+        int max = argIndex + 1 < args.Length ? int.Parse(args[argIndex + 1]) : 0;
+        var reader = new ClrmdStateReader(window);
+        // 先做一次普通读，确保已附加并建好类型缓存
+        reader.ReadRun();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var hits = reader.FindInstancesForProbe(args[argIndex], max);
+        sw.Stop();
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            type = args[argIndex],
+            count = hits.Count,
+            elapsedMs = sw.ElapsedMilliseconds,
+            addrs = hits.Take(10).Select(a => $"0x{a:x}").ToList(),
+        }, jsonOpts));
+        return 0;
+    }
+
+    case "act":
+    {
+        if (argIndex >= args.Length)
+        {
+            Console.Error.WriteLine("用法: GameBridge act <id> [target]   例: act reward:gold:0 / act map:3,6 / act play:123456 enemy:789 / act skip");
+            return 2;
+        }
+        var reader = new ClrmdStateReader(window);
+        var runActions = new RunActions(reader, input);
+        var sequence = new SequencePlayer(reader, new GameActionsExecutor(actions, input, window));
+        var decisions = new DecisionActions(reader, reader, runActions, sequence,
+            new MapActions(reader, input), new ScreenActions(reader, input));
+        string? target = argIndex + 1 < args.Length ? args[argIndex + 1] : null;
+        var result = decisions.Act(args[argIndex], target);
+        Console.WriteLine(JsonSerializer.Serialize(result, jsonOpts));
+        return result.Ok ? 0 : 1;
+    }
+
+    case "pick-reward":
+    {
+        if (argIndex >= args.Length)
+        {
+            Console.Error.WriteLine("用法: GameBridge pick-reward <index>");
+            return 2;
+        }
+        var reader = new ClrmdStateReader(window);
+        var result = new RunActions(reader, input).PickReward(int.Parse(args[argIndex]));
+        Console.WriteLine(JsonSerializer.Serialize(result, jsonOpts));
+        return 0;
+    }
+
+    case "skip-rewards":
+    {
+        var reader = new ClrmdStateReader(window);
+        var result = new RunActions(reader, input).SkipRewards();
+        Console.WriteLine(JsonSerializer.Serialize(result, jsonOpts));
+        return 0;
+    }
+
+    case "pick-card-reward":
+    {
+        if (argIndex >= args.Length)
+        {
+            Console.Error.WriteLine("用法: GameBridge pick-card-reward <index>");
+            return 2;
+        }
+        var reader = new ClrmdStateReader(window);
+        var result = new RunActions(reader, input).PickCardReward(int.Parse(args[argIndex]));
+        Console.WriteLine(JsonSerializer.Serialize(result, jsonOpts));
+        return 0;
+    }
+
     case "seq":
     {
         if (argIndex >= args.Length)
@@ -201,6 +305,6 @@ switch (command)
     }
 
     default:
-        Console.Error.WriteLine("命令: serve | status | capture | key | hold | click | select | play | endturn | state | enemies | seq");
+        Console.Error.WriteLine("命令: serve | status | capture | key | hold | click | select | play | endturn | state | enemies | run | mapinfo | observe | act | pick-reward | skip-rewards | pick-card-reward | seq");
         return 2;
 }

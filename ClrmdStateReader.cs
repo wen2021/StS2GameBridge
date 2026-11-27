@@ -10,11 +10,13 @@ namespace GameBridge;
 /// 的静态根路径读战斗全量快照。缓存 runtime 与 ClrType/字段句柄；pid 变化或读失败时重附加。
 /// 对游戏全程只读。
 /// </summary>
-public sealed class ClrmdStateReader : IStateReader, IDisposable
+public sealed partial class ClrmdStateReader : IStateReader, IRunStateReader, IMapReader, IDisposable
 {
     private const string CombatManagerType = "MegaCrit.Sts2.Core.Combat.CombatManager";
     private const string LocalContextType = "MegaCrit.Sts2.Core.Context.LocalContext";
     private const string NGameType = "MegaCrit.Sts2.Core.Nodes.NGame";
+    private const string RunManagerType = "MegaCrit.Sts2.Core.Runs.RunManager";
+    private const string NModalContainerType = "MegaCrit.Sts2.Core.Nodes.CommonUi.NModalContainer";
     private const string DefaultGameDir = @"D:\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64";
     private const string SymbolCacheDir = @"D:\makemod\sthes2\.symbolcache";
 
@@ -32,11 +34,17 @@ public sealed class ClrmdStateReader : IStateReader, IDisposable
         _window = window ?? throw new ArgumentNullException(nameof(window));
     }
 
-    /// <summary>读一份快照。内部处理附加/重附加与撕裂重读；失败返回 Ok=false。</summary>
-    public CombatSnapshot Read()
+    /// <summary>读一份战斗快照。内部处理附加/重附加与撕裂重读；失败返回 Ok=false。</summary>
+    public CombatSnapshot Read() => ReadWithRetry(ReadCore, (error, attached) => Fail(error, attached));
+
+    /// <summary>读一份全流程快照（/api/run）。附加/撕裂处理与 <see cref="Read"/> 相同。</summary>
+    public RunSnapshot ReadRun() => ReadWithRetry(ReadRunCore, (error, attached) => RunSnapshot.Failure(error, attached));
+
+    /// <summary>同一附加下的统一重试策略：撕裂→重读一次；硬失败→重附加一次。</summary>
+    private T ReadWithRetry<T>(Func<T> core, Func<string, bool, T> fail)
     {
         if (_disposed)
-            return Fail("reader disposed", attached: false);
+            return fail("reader disposed", false);
 
         try
         {
@@ -44,7 +52,7 @@ public sealed class ClrmdStateReader : IStateReader, IDisposable
         }
         catch (Exception ex)
         {
-            return Fail($"attach failed: {ex.Message}", attached: false);
+            return fail($"attach failed: {ex.Message}", false);
         }
 
         for (int attempt = 0; attempt < 2; attempt++)
@@ -52,7 +60,7 @@ public sealed class ClrmdStateReader : IStateReader, IDisposable
             try
             {
                 _window.UpdateClientRect();
-                return ReadCore();
+                return core();
             }
             catch (TornReadException)
             {
@@ -71,15 +79,15 @@ public sealed class ClrmdStateReader : IStateReader, IDisposable
                     }
                     catch (Exception ex2)
                     {
-                        return Fail($"reattach failed: {ex2.Message}", attached: false);
+                        return fail($"reattach failed: {ex2.Message}", false);
                     }
                     continue;
                 }
-                return Fail($"read failed: {ex.Message}", attached: _helper is not null);
+                return fail($"read failed: {ex.Message}", _helper is not null);
             }
         }
 
-        return Fail("torn read persisted after retry", attached: true);
+        return fail("torn read persisted after retry", true);
     }
 
     private static CombatSnapshot Fail(string error, bool attached) => new()
