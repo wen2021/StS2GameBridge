@@ -78,6 +78,7 @@ dotnet ...GameBridge.dll key M
 ```
 GET /api/state      全量快照（结构见下）
 GET /api/enemies    敌人子集（含 screen 坐标）
+GET /api/piles      三个牌堆的逐张内容（仅战斗内）
 ```
 
 `/api/state` 快照要点：
@@ -312,7 +313,7 @@ GameBridge/
 - API 契约：[docs/bridge-state-api.md](docs/bridge-state-api.md)
 - 阶段与待办：[docs/handoff-fullrun-api.md](docs/handoff-fullrun-api.md)
 - **二次开发指南：[agent.md](agent.md)**（架构、代码地图、新增一屏步骤、已知坑）
-- 测试：`tools/SeqTest`（143 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
+- 测试：`tools/SeqTest`（147 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
 
 ## 运行日志
 

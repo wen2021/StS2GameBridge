@@ -13,7 +13,8 @@
 
 | 端点 | 用途 | 层 |
 | --- | --- | --- |
-| `GET /api/state` | 全量战斗快照（含敌人坐标/意图/牌堆） | 执行/调试 |
+| `GET /api/state` | 全量战斗快照（含敌人坐标/意图/牌堆计数） | 执行/调试 |
+| `GET /api/piles` | 三个牌堆的逐张内容（仅战斗内） | 执行/调试 |
 | `GET /api/enemies` | 敌人定位便捷子集 | 执行/调试 |
 | `GET /api/run` | 全流程快照（按屏附带专用 payload） | 执行/调试 |
 | `GET /api/map` | 整层有向图 | 执行/调试 |
@@ -85,6 +86,7 @@
 ```
 
 - 不在战斗时 `inCombat:false`，hand/enemies 为空数组，其余字段尽力而为。
+- `intent.value` / `intent.hits` 为 **null 表示未知**（伤害/次数来自动态委托闭包，读不到时不再给 0/1）。
 - `screen` 坐标来源优先级：托管侧布局字段 > Godot 节点原生 transform（经 NativePtr）> 槽位推算。
   若某来源不可用，`screen` 给 null 并在 `screenSource` 字段说明，禁止瞎猜坐标。
 - 读取失败（附加断开、字段缺失）时 `ok:false` + `error`，不要返回半真半假的数据。
@@ -93,6 +95,24 @@
 ## 2. GET /api/enemies — 敌人定位（便捷子集）
 
 返回 `{ ok, enemies:[...] }`，结构同 state.enemies。给「只想点敌人」的调用方用。
+
+## 2.1 GET /api/piles — 牌堆完整内容
+
+`state.piles` 只有计数；本接口给三个牌堆里**具体有哪些牌**（LLM/策略层做抽牌概率、弃牌回收判断用）。
+
+```json
+{
+  "ok": true,
+  "error": null,
+  "draw":    [ { "id": "STRIKE_IRONCLAD", "upgraded": false, "cost": 1, "type": "attack" } ],
+  "discard": [ { "id": "DEFEND_IRONCLAD", "upgraded": true,  "cost": 1, "type": "skill" } ],
+  "exhaust": []
+}
+```
+
+- 仅战斗中可用；不在战斗时 `ok:false, error:"not in combat: ..."`。
+- 顺序为牌堆内部顺序（抽牌堆第 0 项 = 下一张会抽到的牌）。
+- 不进高频快照：`/api/state`、`/api/run` 不含逐张内容，避免每次轮询多读几十张卡。
 
 ## 3. POST /api/action/play-sequence — 批量顺序出牌
 
@@ -284,6 +304,20 @@ GameBridge pick-card-reward <i>  # POST /api/action/pick-card-reward
 | `menu` / `unknown` | 主菜单/异常 | 无 | 仅识别 |
 
 `waiting` 优先级最高（`flags.transition` 为真时任何屏幕结论都不可信）。
+
+**战斗相位附带的数值块**（`phase=="combat"` 时出现，无坐标）：
+
+```jsonc
+"combat": {
+  "turn": 3, "energy": 2, "maxEnergy": 3,
+  "piles": { "draw": 10, "discard": 4, "exhaust": 1 },
+  "powers": [ { "id": "strength", "amount": 2 } ]
+}
+```
+
+- `targets[].data` 另含 `hp/maxHp/block/powers/intent/intentValue/intentHits/intentTotal`；
+  `intentValue/intentHits/intentTotal` 为 **null 表示未知**，不要当 0 用。
+- 逐张牌堆内容不在 observe 里，用 `GET /api/piles`（只在需要算抽牌概率时调）。
 
 ## 9. POST /api/act — 语义动作
 

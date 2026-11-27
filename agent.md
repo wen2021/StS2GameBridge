@@ -26,7 +26,7 @@ $env:DOTNET_CLI_HOME='D:\makemod\sthes2\.dotnet_home'
 $env:NUGET_PACKAGES='D:\makemod\sthes2\.nuget\packages'
 dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
 
-# 单测（当前 143 断言）
+# 单测（当前 147 断言）
 dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
 
 # 一次性 CLI（stdout 只有 JSON）
@@ -91,7 +91,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 | `GameActions.cs` / `SequencePlayer.cs` | 战斗动作与批量序列（回合纪律在这里） |
 | `InputSender.cs` | SendInput 封装；`Wheel` 向下=负 `mouseData` |
 | `RunSnapshot.cs` / `ScreenPayloads.cs` | 输出契约（改字段要同步文档） |
-| `../SeqTest/Program.cs` | 假读器 + HTTP 断言（143 条） |
+| `../SeqTest/Program.cs` | 假读器 + HTTP 断言（147 条） |
 
 ## 5. 核心约定
 
@@ -132,7 +132,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 ## 8. 测试
 
 - `SeqTest` 启动假 `BridgeServer` + `FakeRunReader`，通过真实 HTTP 路径断言；
-  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 143）。
+  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 147）。
 - 单测不碰游戏，不验证真实坐标/UI；**UI 相关必须活体验证**。
 - 活体验证建议顺序：`observe` 看 phase → `act` → `run` 读状态 → 日志看 `[input]` 点击坐标。
 

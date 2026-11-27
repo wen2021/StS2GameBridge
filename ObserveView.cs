@@ -28,6 +28,8 @@ public sealed record ObserveSnapshot
     public List<ObserveOption> Targets { get; init; } = new();
 
     public ObservePlayer? Player { get; init; }
+    /// <summary>phase==combat 时的战斗数值（能量/回合/牌堆计数/自身 power），无坐标。</summary>
+    public ObserveCombat? Combat { get; init; }
     public RunMeta? Run { get; init; }
 
     /// <summary>phase==map_choice 时的整张有向图（无坐标）。</summary>
@@ -68,6 +70,16 @@ public sealed record ObserveCard
 {
     public string Id { get; init; } = "";
     public bool Upgraded { get; init; }
+}
+
+/// <summary>决策视图的战斗数值：够做费用/牌堆/修正规划，不含手牌与敌人详情（那些在 options/targets）。</summary>
+public sealed record ObserveCombat
+{
+    public int Turn { get; init; }
+    public int Energy { get; init; }
+    public int MaxEnergy { get; init; }
+    public PileSnapshot Piles { get; init; } = new();
+    public List<PowerSnapshot> Powers { get; init; } = new();
 }
 
 /// <summary>决策视图中的地图（有向图，无坐标/无 UI 概念）。</summary>
@@ -224,8 +236,12 @@ public static class ObserveView
                     ["hp"] = e.Hp,
                     ["maxHp"] = e.MaxHp,
                     ["block"] = e.Block,
+                    ["powers"] = e.Powers,
                     ["intent"] = e.Intent?.Type,
                     ["intentValue"] = e.Intent?.Value,
+                    ["intentHits"] = e.Intent?.Hits,
+                    // total 仅当单段与段数都已知时给出；未知不猜。
+                    ["intentTotal"] = e.Intent?.Value is int v && e.Intent.Hits is int n ? v * n : null,
                 },
             })
             .ToList();
@@ -236,6 +252,16 @@ public static class ObserveView
             Phase = "combat",
             Options = options,
             Targets = targets,
+            Combat = combat.Player is null
+                ? null
+                : new ObserveCombat
+                {
+                    Turn = combat.Turn,
+                    Energy = combat.Player.Energy,
+                    MaxEnergy = combat.Player.MaxEnergy,
+                    Piles = combat.Piles,
+                    Powers = combat.Player.Powers,
+                },
             Also = new List<ObserveOption> { new() { Id = "endturn", Kind = "endturn", Label = "endTurn" } },
             Player = Me(run),
             Run = run.Run,

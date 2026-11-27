@@ -90,6 +90,11 @@
 | T7 | 稳定性回归 | 游戏重启/进程重连、多敌战斗、长时间轮询、不同角色/不同 Act 的屏差异 |
 | T8 | 性能/健壮性 | 事件 custom 布局的全堆扫描（`NEventOptionButton`）、休息屏 `NRestSiteButton` 堆枚举（几百 ms） |
 | T9 | 文档同步纪律 | 每加一屏同步 `bridge-state-api.md`（速查表 + 分节 + 拒绝文案）、`README.md`、本文件阶段表与 `agent.md` |
+| T10 | ~~observe 战斗信息补全~~ | ✅ 2026-11-28：`combat{turn,energy,maxEnergy,piles,powers}` + `targets[].data` 加 powers/intentHits/intentTotal |
+| T11 | ~~牌堆内容~~ | ✅ 2026-11-28：`GET /api/piles` 逐张输出（仅战斗内；活体验证待下一场战斗） |
+| T12 | ~~intent 未知语义~~ | ✅ 2026-11-28：`intent.value/hits` 读不到给 null，不再兜底 0/1 |
+| T13 | **本地化文本（#1）** | PCK v3 解包（p0-coop-loc §B 配方）→ 缓存 eng/zhs 两套 → card/relic/potion/power/event 选项补 `title/description`；SmartFormat 占位符先做变量替换子集，未解析标 `textPartial` |
+| T14 | **多人局玩家列表（#6）** | `run.players[]`：netId/角色/hp/maxHp/金币/遗物数/药水数/牌组数；战斗内其他玩家 creature 再补 |
 
 
 **已落地（原设计缺口，P1 收尾补）**：决策层与执行层分离——`GET /api/observe`（phase + 语义 option id，无坐标）

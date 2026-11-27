@@ -10,7 +10,7 @@ namespace GameBridge;
 /// 的静态根路径读战斗全量快照。缓存 runtime 与 ClrType/字段句柄；pid 变化或读失败时重附加。
 /// 对游戏全程只读。
 /// </summary>
-public sealed partial class ClrmdStateReader : IStateReader, IRunStateReader, IMapReader, IDisposable
+public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunStateReader, IMapReader, IDisposable
 {
     private const string CombatManagerType = "MegaCrit.Sts2.Core.Combat.CombatManager";
     private const string LocalContextType = "MegaCrit.Sts2.Core.Context.LocalContext";
@@ -279,26 +279,7 @@ public sealed partial class ClrmdStateReader : IStateReader, IRunStateReader, IM
         int side = h.ReadInt(cs, "<CurrentSide>k__BackingField");
 
         // 本地玩家：LocalContext.NetId 匹配 _allies 中 Player.NetId。
-        ulong? myNetId = h.ReadStaticNullableULong(LocalContextType, "<NetId>k__BackingField");
-        List<ulong> allies = h.ReadListAddrs(h.ReadAddr(cs, "_allies"));
-        ulong meCreature = 0, playerAddr = 0;
-        foreach (ulong c in allies)
-        {
-            ulong p = h.ReadAddr(c, "<Player>k__BackingField");
-            if (p == 0)
-                continue;
-            if (meCreature == 0)
-            {
-                meCreature = c;
-                playerAddr = p;
-            }
-            if (myNetId.HasValue && h.ReadULong(p, "<NetId>k__BackingField") == myNetId.Value)
-            {
-                meCreature = c;
-                playerAddr = p;
-                break;
-            }
-        }
+        ResolveLocalPlayer(h, cs, out ulong meCreature, out ulong playerAddr);
 
         int energy = 0, maxEnergy = 0, phase = 0;
         int pHp = 0, pMaxHp = 0, pBlock = 0;
@@ -374,6 +355,90 @@ public sealed partial class ClrmdStateReader : IStateReader, IRunStateReader, IM
         Attached = true,
         InCombat = false,
     };
+
+    /// <summary>本地玩家解析：LocalContext.NetId 匹配 _allies 中 Player.NetId；否则取第一个 ally。</summary>
+    private void ResolveLocalPlayer(ClrReadHelper h, ulong combatState, out ulong meCreature, out ulong playerAddr)
+    {
+        ulong? myNetId = h.ReadStaticNullableULong(LocalContextType, "<NetId>k__BackingField");
+        List<ulong> allies = h.ReadListAddrs(h.ReadAddr(combatState, "_allies"));
+        meCreature = 0;
+        playerAddr = 0;
+        foreach (ulong c in allies)
+        {
+            ulong p = h.ReadAddr(c, "<Player>k__BackingField");
+            if (p == 0)
+                continue;
+            if (meCreature == 0)
+            {
+                meCreature = c;
+                playerAddr = p;
+            }
+            if (myNetId.HasValue && h.ReadULong(p, "<NetId>k__BackingField") == myNetId.Value)
+            {
+                meCreature = c;
+                playerAddr = p;
+                return;
+            }
+        }
+    }
+
+    // ---- 牌堆内容（按需：/api/piles）-----------------------------------------
+
+    public PileContentsSnapshot ReadPiles() => ReadWithRetry(ReadPilesCore,
+        (error, _) => new PileContentsSnapshot { Ok = false, Error = error });
+
+    private PileContentsSnapshot ReadPilesCore()
+    {
+        ClrReadHelper h = _helper!;
+        ulong cm = h.ReadStaticObj(CombatManagerType, "<Instance>k__BackingField").Address;
+        if (cm == 0)
+            return new PileContentsSnapshot { Ok = false, Error = "not in combat: CombatManager missing" };
+        ulong ts = h.ReadAddr(cm, "_turnState");
+        if (ts == 0 || !h.ReadBool(ts, "<IsInProgress>k__BackingField"))
+            return new PileContentsSnapshot { Ok = false, Error = "not in combat: turn not in progress" };
+        ulong cs = h.ReadAddr(ts, "<State>k__BackingField");
+        if (cs == 0)
+            return new PileContentsSnapshot { Ok = false, Error = "not in combat: turn state missing" };
+
+        ResolveLocalPlayer(h, cs, out _, out ulong playerAddr);
+        ulong pcs = playerAddr == 0 ? 0 : h.ReadAddr(playerAddr, "<PlayerCombatState>k__BackingField");
+        if (pcs == 0)
+            return new PileContentsSnapshot { Ok = false, Error = "local player combat state missing" };
+
+        return new PileContentsSnapshot
+        {
+            Ok = true,
+            Draw = ReadPileCards(h, pcs, "DrawPile"),
+            Discard = ReadPileCards(h, pcs, "DiscardPile"),
+            Exhaust = ReadPileCards(h, pcs, "ExhaustPile"),
+        };
+    }
+
+    private List<CardRefSnapshot> ReadPileCards(ClrReadHelper h, ulong pcs, string pileName)
+    {
+        var list = new List<CardRefSnapshot>();
+        ulong pile = h.ReadAddr(pcs, $"<{pileName}>k__BackingField");
+        if (pile == 0)
+            return list;
+        foreach (ulong card in h.ReadListAddrs(h.ReadAddr(pile, "_cards")))
+        {
+            string typeShort = ShortTypeName(h.TypeOf(card));
+            bool catalogHit = CardCatalog.TryGet(typeShort, out CardInfo cat);
+            ulong ec = h.ReadAddr(card, "_energyCost");
+            int cost = ec != 0 ? h.ReadInt(ec, "<Canonical>k__BackingField") : catalogHit ? cat.CanonicalCost : 0;
+            int ct = h.ReadInt(card, "<Type>k__BackingField");
+            if (catalogHit)
+                ct = cat.CardType;
+            list.Add(new CardRefSnapshot
+            {
+                Id = ReadModelEntry(card),
+                Upgraded = h.ReadInt(card, "_currentUpgradeLevel") > 0,
+                Cost = cost,
+                Type = MapCardType(ct),
+            });
+        }
+        return list;
+    }
 
     // ---- 卡牌 ---------------------------------------------------------------
 
@@ -644,35 +709,38 @@ public sealed partial class ClrmdStateReader : IStateReader, IRunStateReader, IM
 
         string typeShort = ShortTypeName(h.TypeOf(chosen));
         string type = MapIntentType(typeShort);
-        int value = 0, hits = 1;
+        int? value = null, hits = null;
         if (type is "attack" or "multi-attack" or "death")
         {
             value = ReadAttackDamage(chosen);
             if (typeShort == "MultiAttackIntent")
             {
-                hits = h.ReadInt(chosen, "_repeat");
-                if (hits <= 0)
-                    hits = 1; // 动态次数（_repeatCalc）读不到时兜底 1
+                int repeat = h.ReadInt(chosen, "_repeat");
+                hits = repeat > 0 ? repeat : null; // 动态次数（_repeatCalc）读不到 → null，不猜 1
+            }
+            else
+            {
+                hits = 1;
             }
         }
 
         return new IntentSnapshot { Type = type, Value = value, Hits = hits };
     }
 
-    /// <summary>攻击基础伤害：DamageCalc 委托 → _target 闭包对象里的 int 字段 damage。</summary>
-    private int ReadAttackDamage(ulong intentAddr)
+    /// <summary>攻击基础伤害：DamageCalc 委托 → _target 闭包对象里的 int 字段 damage；读不到返回 null。</summary>
+    private int? ReadAttackDamage(ulong intentAddr)
     {
         ClrReadHelper h = _helper!;
         ulong calc = h.ReadAddr(intentAddr, "<DamageCalc>k__BackingField");
         if (calc == 0)
-            return 0;
+            return null;
         ulong closure = h.ReadAddr(calc, "_target");
         if (closure == 0)
-            return 0;
+            return null;
         ClrInstanceField? damageField = h.Field(h.TypeOf(closure), "damage");
         if (damageField is not null && damageField.IsPrimitive)
             return damageField.Read<int>(closure, interior: false);
-        return 0; // 动态委托闭包无 damage 字段 → 0（保留意图类型）
+        return null; // 动态委托闭包无 damage 字段 → 未知（保留意图类型）
     }
 
     private List<PowerSnapshot> ReadPowers(ulong creatureAddr)

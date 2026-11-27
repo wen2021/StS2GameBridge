@@ -185,6 +185,14 @@ switch (command)
         return 0;
     }
 
+    case "piles":
+    {
+        var reader = new ClrmdStateReader(window);
+        var piles = reader.ReadPiles();
+        Console.WriteLine(JsonSerializer.Serialize(piles, jsonOpts));
+        return piles.Ok ? 0 : 1;
+    }
+
     case "run":
     {
         var reader = new ClrmdStateReader(window);
@@ -305,6 +313,6 @@ switch (command)
     }
 
     default:
-        Console.Error.WriteLine("命令: serve | status | capture | key | hold | click | select | play | endturn | state | enemies | run | mapinfo | observe | act | pick-reward | skip-rewards | pick-card-reward | seq");
+        Console.Error.WriteLine("命令: serve | status | capture | key | hold | click | select | play | endturn | state | enemies | piles | run | mapinfo | observe | act | pick-reward | skip-rewards | pick-card-reward | seq");
         return 2;
 }

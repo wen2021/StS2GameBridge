@@ -253,6 +253,7 @@ public sealed class BridgeServer : IDisposable
                             "POST /api/action/keys",
                             "GET /api/state",
                             "GET /api/enemies",
+                            "GET /api/piles",
                             "POST /api/action/play-sequence",
                             "GET /api/run",
                             "GET /api/map",
@@ -424,6 +425,15 @@ public sealed class BridgeServer : IDisposable
                         return (200, new { ok = false, error = snap.Error ?? "state read failed" });
                     }
                     return (200, new { ok = true, enemies = snap.Enemies });
+                }
+
+                case "/api/piles":
+                {
+                    if (_state is not IPileReader piles)
+                    {
+                        return (200, new { ok = false, error = "pile reader not configured" });
+                    }
+                    return (200, piles.ReadPiles());
                 }
 
                 case "/api/action/play-sequence":

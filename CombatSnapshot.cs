@@ -96,9 +96,10 @@ public sealed record IntentSnapshot
 {
     /// <summary>attack | multi-attack | defend | buff | debuff | heal | escape | summon | sleep | stun | status | death | unknown。</summary>
     public string Type { get; init; } = "unknown";
-    /// <summary>基础伤害（闭包读取；动态委托读不到为 0）。</summary>
-    public int Value { get; init; }
-    public int Hits { get; init; } = 1;
+    /// <summary>单段伤害；null=未知（动态委托闭包读不到），不要当 0 使用。</summary>
+    public int? Value { get; init; }
+    /// <summary>攻击段数；null=未知（动态次数闭包读不到）；非攻击意图为 null。</summary>
+    public int? Hits { get; init; }
 }
 
 public sealed record PileSnapshot
@@ -106,6 +107,32 @@ public sealed record PileSnapshot
     public int Draw { get; init; }
     public int Discard { get; init; }
     public int Exhaust { get; init; }
+}
+
+/// <summary>牌堆里的一张牌（/api/piles 用；不含坐标，不进高频快照）。</summary>
+public sealed record CardRefSnapshot
+{
+    public string Id { get; init; } = "";
+    public bool Upgraded { get; init; }
+    /// <summary>印刷基础费用（-1=本回合不可打出，见 docs §4.3）。</summary>
+    public int Cost { get; init; }
+    public string Type { get; init; } = "";
+}
+
+/// <summary>战斗三个牌堆的完整内容（按需读取）。</summary>
+public sealed record PileContentsSnapshot
+{
+    public bool Ok { get; init; } = true;
+    public string? Error { get; init; }
+    public List<CardRefSnapshot> Draw { get; init; } = new();
+    public List<CardRefSnapshot> Discard { get; init; } = new();
+    public List<CardRefSnapshot> Exhaust { get; init; } = new();
+}
+
+/// <summary>牌堆内容读取能力（ClrmdStateReader 实现；测试假读器可不实现）。</summary>
+public interface IPileReader
+{
+    PileContentsSnapshot ReadPiles();
 }
 
 /// <summary>状态读取器抽象：ClrMD 实现与（测试用）假实现都走这个接口。</summary>
