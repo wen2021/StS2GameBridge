@@ -3,8 +3,8 @@ using System.Windows.Forms;
 namespace GameBridge;
 
 /// <summary>
-/// 输入安全阀拒绝发送（窗口找不到 / 抢不到前台）：带机器可读 code，动作层原样上报，
-/// 调用方不必解析中文错误串。
+/// 输入安全阀拒绝发送（窗口找不到 / 抢不到前台 / 后台投递失败）：带机器可读 code，
+/// 动作层原样上报，调用方不必解析中文错误串。
 /// </summary>
 public sealed class InputRejectedException : InvalidOperationException
 {
@@ -13,18 +13,35 @@ public sealed class InputRejectedException : InvalidOperationException
     public string Code { get; }
 }
 
-/// <summary>底层输入：键盘按键、鼠标移动/点击。坐标默认相对游戏客户区。</summary>
+/// <summary>
+/// 输入门面：键盘按键、鼠标移动/点击、滚轮。坐标一律是**客户区坐标**。
+///
+/// 默认走后台通道（PostMessage）：不激活窗口、不移动物理光标，你可以同时用电脑。
+/// 某类操作连续两次"发了输入但没观测到转换"时，<see cref="InputMode.Auto"/> 只把**那一类**
+/// 回退到 SendInput（会抢前台/光标），并写日志、在 /api/status 里暴露回退计数。
+/// </summary>
 public sealed class InputSender
 {
-    private readonly GameWindow _window;
     private readonly object _lock = new();
+    private readonly PostMessageChannel _post;
+    private readonly SendInputChannel _sendInput;
+    private readonly FallbackPolicy _fallback = new();
+    private readonly HashSet<InputOpKind> _forcedSendInput = new();
+
+    private InputMode _mode = InputMode.Auto;
     private bool _dryRun;
+    private InputOpKind? _lastOp;
+    private int _fallbacks;
 
     public InputSender(GameWindow window, bool dryRun = false)
     {
-        _window = window;
+        Window = window;
+        _post = new PostMessageChannel(window);
+        _sendInput = new SendInputChannel(window);
         _dryRun = dryRun;
     }
+
+    public GameWindow Window { get; }
 
     public bool DryRun
     {
@@ -32,25 +49,49 @@ public sealed class InputSender
         set => _dryRun = value;
     }
 
+    public InputMode Mode
+    {
+        get => _mode;
+        set
+        {
+            lock (_lock)
+            {
+                _mode = value;
+                _forcedSendInput.Clear();
+                _fallback.Reset();
+            }
+        }
+    }
+
+    /// <summary>自动回退发生次数（供 /api/status 诊断）。</summary>
+    public int Fallbacks => _fallbacks;
+
+    /// <summary>已被迫回退到 SendInput 的操作类别。</summary>
+    public string[] ForcedOps
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _forcedSendInput.Select(k => k.ToString()).OrderBy(s => s).ToArray();
+            }
+        }
+    }
+
+    /// <summary>当前实际生效的通道名（Auto 下按"按钮"类取，仅用于上报）。</summary>
+    public string ChannelName => Resolve(InputOpKind.Button).Name;
+
     /// <summary>按一次键（自动按下+抬起）。</summary>
     public void PressKey(string key, int times = 1, int holdMs = 35)
     {
         int vk = ResolveVirtualKey(key);
         lock (_lock)
         {
-            EnsureForeground();
-            for (int i = 0; i < times; i++)
+            for (int i = 0; i < Math.Max(1, times); i++)
             {
-                if (_dryRun)
-                {
-                    BridgeLog.Write($"[dry] key {key} (vk=0x{vk:X2})");
-                    continue;
-                }
-
-                BridgeLog.Write($"[input] key {key} vk=0x{vk:X2} hold={holdMs}ms");
-                SendVk(vk, down: true);
+                Send(InputOpKind.Key, $"key {key} vk=0x{vk:X2} hold={holdMs}ms", c => c.Key(Window.Handle, vk, down: true));
                 Thread.Sleep(Math.Max(1, holdMs));
-                SendVk(vk, down: false);
+                Send(InputOpKind.Key, $"key {key} vk=0x{vk:X2} up", c => c.Key(Window.Handle, vk, down: false));
                 Thread.Sleep(25);
             }
         }
@@ -62,17 +103,9 @@ public sealed class InputSender
         int vk = ResolveVirtualKey(key);
         lock (_lock)
         {
-            EnsureForeground();
-            if (_dryRun)
-            {
-                BridgeLog.Write($"[dry] hold {key} {holdMs}ms");
-                return;
-            }
-
-            BridgeLog.Write($"[input] hold {key} vk=0x{vk:X2} {holdMs}ms");
-            SendVk(vk, down: true);
+            Send(InputOpKind.Key, $"hold {key} vk=0x{vk:X2} {holdMs}ms", c => c.Key(Window.Handle, vk, down: true));
             Thread.Sleep(Math.Max(10, holdMs));
-            SendVk(vk, down: false);
+            Send(InputOpKind.Key, $"hold {key} up", c => c.Key(Window.Handle, vk, down: false));
         }
     }
 
@@ -81,15 +114,7 @@ public sealed class InputSender
     {
         lock (_lock)
         {
-            EnsureForeground();
-            var (sx, sy) = ToScreen(x, y);
-            if (_dryRun)
-            {
-                BridgeLog.Write($"[dry] move {x},{y} -> screen {sx},{sy}");
-                return;
-            }
-            BridgeLog.Write($"[input] move client={x},{y} screen={sx},{sy}");
-            SendMouseMove(sx, sy);
+            Send(InputOpKind.Move, $"move client={x},{y}", c => c.Move(Window.Handle, x, y));
             Thread.Sleep(15);
         }
     }
@@ -97,30 +122,20 @@ public sealed class InputSender
     /// <summary>在客户区坐标点击。</summary>
     public void Click(int x, int y, string button = "left", int clicks = 1, int holdMs = 30)
     {
+        bool right = button.Equals("right", StringComparison.OrdinalIgnoreCase);
         lock (_lock)
         {
-            EnsureForeground();
-            var (sx, sy) = ToScreen(x, y);
-            if (_dryRun)
-            {
-                BridgeLog.Write($"[dry] click {button} x{clicks} at {x},{y} -> screen {sx},{sy}");
-                return;
-            }
-
-            BridgeLog.Write($"[input] click {button} x{clicks} client={x},{y} screen={sx},{sy}");
-            SendMouseMove(sx, sy);
+            // 先移动再按：出牌逻辑依赖"移动"把输入设备切到鼠标模式，两步都不能省。
+            Send(InputOpKind.Move, $"move client={x},{y}", c => c.Move(Window.Handle, x, y));
             Thread.Sleep(30);
 
             for (int i = 0; i < Math.Max(1, clicks); i++)
             {
-                if (button.Equals("right", StringComparison.OrdinalIgnoreCase))
-                {
-                    SendMouseButton(Native.MOUSEEVENTF_RIGHTDOWN, Native.MOUSEEVENTF_RIGHTUP, holdMs);
-                }
-                else
-                {
-                    SendMouseButton(Native.MOUSEEVENTF_LEFTDOWN, Native.MOUSEEVENTF_LEFTUP, holdMs);
-                }
+                Send(InputOpKind.Button, $"click {button} down at {x},{y}",
+                    c => c.Button(Window.Handle, x, y, right, down: true));
+                Thread.Sleep(Math.Max(10, holdMs));
+                Send(InputOpKind.Button, $"click {button} up at {x},{y}",
+                    c => c.Button(Window.Handle, x, y, right, down: false));
                 Thread.Sleep(40);
             }
         }
@@ -134,122 +149,75 @@ public sealed class InputSender
     {
         lock (_lock)
         {
-            EnsureForeground();
-            var (sx, sy) = ToScreen(x, y);
-            if (_dryRun)
-            {
-                BridgeLog.Write($"[dry] wheel {notches} at {x},{y}");
-                return;
-            }
-
-            BridgeLog.Write($"[input] wheel {notches} client={x},{y} screen={sx},{sy}");
-            SendMouseMove(sx, sy);
-            Thread.Sleep(30);
-            var input = new Native.INPUT
-            {
-                type = Native.INPUT_MOUSE,
-                U = new Native.InputUnion
-                {
-                    mi = new Native.MOUSEINPUT
-                    {
-                        mouseData = unchecked((uint)(notches * 120)),
-                        dwFlags = Native.MOUSEEVENTF_WHEEL,
-                    },
-                },
-            };
-            Native.SendInput(1, new[] { input }, System.Runtime.InteropServices.Marshal.SizeOf<Native.INPUT>());
+            Send(InputOpKind.Wheel, $"wheel {notches} at {x},{y}",
+                c => c.Wheel(Window.Handle, x, y, notches));
             Thread.Sleep(60);
         }
     }
 
-    private (int X, int Y) ToScreen(int x, int y)
+    /// <summary>
+    /// 动作层回报结果：<paramref name="inputSent"/> 为 false（例如 stale/not_ready 没发输入）时不计账。
+    /// 连续两次"发了输入但没观测到转换"就把该类别标为必须走 SendInput。
+    /// </summary>
+    public void ReportOutcome(bool inputSent, bool verified)
     {
-        _window.UpdateClientRect();
-        return (_window.ClientRect.X + x, _window.ClientRect.Y + y);
+        lock (_lock)
+        {
+            InputOpKind? kind = _lastOp;
+            _lastOp = null;
+            if (!inputSent || kind is null || _mode != InputMode.Auto)
+            {
+                return;
+            }
+
+            if (_forcedSendInput.Contains(kind.Value))
+            {
+                return;
+            }
+
+            if (!_fallback.Record(kind.Value, verified))
+            {
+                return;
+            }
+
+            _forcedSendInput.Add(kind.Value);
+            _fallbacks++;
+            BridgeLog.Write($"[input] 后台通道对 {kind} 连续 {FallbackPolicy.Threshold} 次未验证，"
+                            + "该类操作回退到 SendInput（会抢前台并移动光标）");
+        }
     }
 
-    private void EnsureForeground()
+    private IInputChannel Resolve(InputOpKind kind) => _mode switch
     {
-        if (!_window.Found)
+        InputMode.Post => _post,
+        InputMode.SendInput => _sendInput,
+        _ => _forcedSendInput.Contains(kind) ? _sendInput : _post,
+    };
+
+    /// <summary>调用方必须已持有 <see cref="_lock"/>。</summary>
+    private void Send(InputOpKind kind, string detail, Action<IInputChannel> body)
+    {
+        IInputChannel channel = Resolve(kind);
+        _lastOp = kind;
+
+        if (!Window.Found)
         {
-            _window.Refresh();
+            Window.Refresh();
         }
 
-        if (!_window.Found)
+        if (!Window.Found)
         {
             throw new InputRejectedException("找不到游戏窗口，已拒绝发送输入", Codes.GameProcessMissing);
         }
 
-        if (!_window.IsForeground() && !_window.Focus())
+        if (_dryRun)
         {
-            // 宁可失败，也不要把按键打到别的窗口里。
-            throw new InputRejectedException("无法把游戏窗口切到前台，已拒绝发送输入", Codes.WindowFocusFailed);
+            BridgeLog.Write($"[dry] {channel.Name} {kind} {detail}");
+            return;
         }
-    }
 
-    private static void SendVk(int vk, bool down)
-    {
-        var input = new Native.INPUT
-        {
-            type = Native.INPUT_KEYBOARD,
-            U = new Native.InputUnion
-            {
-                ki = new Native.KEYBDINPUT
-                {
-                    wVk = (ushort)vk,
-                    wScan = 0,
-                    dwFlags = down ? 0u : Native.KEYEVENTF_KEYUP,
-                    time = 0,
-                    dwExtraInfo = IntPtr.Zero,
-                },
-            },
-        };
-
-        Native.SendInput(1, new[] { input }, System.Runtime.InteropServices.Marshal.SizeOf<Native.INPUT>());
-    }
-
-    private static void SendMouseMove(int screenX, int screenY)
-    {
-        var size = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
-        int normX = (int)Math.Round(screenX * 65535.0 / Math.Max(1, size.Width - 1));
-        int normY = (int)Math.Round(screenY * 65535.0 / Math.Max(1, size.Height - 1));
-
-        var input = new Native.INPUT
-        {
-            type = Native.INPUT_MOUSE,
-            U = new Native.InputUnion
-            {
-                mi = new Native.MOUSEINPUT
-                {
-                    dx = normX,
-                    dy = normY,
-                    mouseData = 0,
-                    dwFlags = Native.MOUSEEVENTF_MOVE | Native.MOUSEEVENTF_ABSOLUTE,
-                    time = 0,
-                    dwExtraInfo = IntPtr.Zero,
-                },
-            },
-        };
-
-        Native.SendInput(1, new[] { input }, System.Runtime.InteropServices.Marshal.SizeOf<Native.INPUT>());
-    }
-
-    private static void SendMouseButton(uint downFlag, uint upFlag, int holdMs)
-    {
-        var down = new Native.INPUT
-        {
-            type = Native.INPUT_MOUSE,
-            U = new Native.InputUnion { mi = new Native.MOUSEINPUT { dwFlags = downFlag } },
-        };
-        var up = new Native.INPUT
-        {
-            type = Native.INPUT_MOUSE,
-            U = new Native.InputUnion { mi = new Native.MOUSEINPUT { dwFlags = upFlag } },
-        };
-
-        Native.SendInput(1, new[] { down }, System.Runtime.InteropServices.Marshal.SizeOf<Native.INPUT>());
-        Thread.Sleep(Math.Max(10, holdMs));
-        Native.SendInput(1, new[] { up }, System.Runtime.InteropServices.Marshal.SizeOf<Native.INPUT>());
+        BridgeLog.Write($"[input] {channel.Name} {kind} {detail}");
+        body(channel);
     }
 
     /// <summary>把 "E" / "Down" / "D1" / "0x45" 这类写法解析成虚拟键码。</summary>

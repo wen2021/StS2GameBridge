@@ -4,7 +4,8 @@
 
 - **读状态**：用 ClrMD（微软官方诊断库）**只读附加**游戏托管堆，直接读出能量、手牌每张卡的完整内容、敌人血量/意图/buff、牌堆计数——不需要截图识别，不依赖模型视觉；
 - **定位敌人**：沿 Godot 节点引用读原生内存，给出每个敌人**可直接点击的客户区坐标**；
-- **操作游戏**：Win32 `SendInput` 把「选牌 / 出牌 / 结束回合」翻译成游戏自带键位 + 鼠标；
+- **操作游戏**：把「选牌 / 出牌 / 结束回合」翻译成游戏自带键位 + 鼠标；默认走 `PostMessage` 后台消息
+  （**不抢前台、不动光标、不抢捕获**），某一类操作连续 2 次发了却没验证到状态变化时，只有该类回退到 `SendInput`；
 - **批量出牌**：`play-sequence` 按顺序打出一串牌，每步执行前重读状态、执行后验证，卡牌被变形/消耗/抽牌漂移都能正确处理；
 - 对外暴露本地 HTTP JSON 接口与 CLI，任何脚本/程序都可以调用。
 
@@ -27,8 +28,9 @@
 | 单步操作 | ✅ | select / play-at / endturn / confirm / cancel / map / keys |
 | 卡牌文本 | ✅ | `GET /api/card-text` / CLI `cardtext`：中文名 + 描述，离线读 PCK，变量按实例替换（已活体验证 zhs/eng） |
 | 任意文本 | ✅ | `GET /api/text` / CLI `text`：按 loc key 跨表查遗物/药水/能力/事件选项文本；变量没凑齐如实标 `textPartial` |
+| 后台输入（不抢焦点） | ✅ | 默认 `PostMessage` 投递鼠标/键盘消息；`inputprobe` 自检（游戏在前台实测：`verdict=works`、`cursorMoved=false`、`foregroundStolen=false`）；`--input auto\|post\|sendinput` 三档 |
 | 找窗口 / 切前台 / 截屏 | ✅ | status / focus / capture |
-| 安全保护 | ✅ | 切不到前台**拒绝发送输入**；快照读失败拒绝执行；验证失败右键清理（不按 Escape，避免误开暂停菜单） |
+| 安全保护 | ✅ | 回退到 `SendInput` 时切不到前台就**拒绝发送输入**；快照读失败拒绝执行；验证失败右键清理（不按 Escape，避免误开暂停菜单） |
 | 完整自动战斗 | ✅ | 两局活体联机局实测击杀（见下） |
 
 ### 实测战报 2（v0.114.0，批量出牌，NIBBIT 46 血）
@@ -69,7 +71,13 @@ dotnet ...GameBridge.dll seq '{\"steps\":[{\"card\":\"STRIKE_IRONCLAD\",\"target
 dotnet ...GameBridge.dll seq plan.json         # 也接受 json 文件
 dotnet ...GameBridge.dll capture --out captures\now.png --focus
 dotnet ...GameBridge.dll key M
+dotnet ...GameBridge.dll inputprobe --input post    # 后台通道自检：只发一次悬停，验目标命中且光标/前台未变
+dotnet ...GameBridge.dll observe --input sendinput  # 任何命令都可加 --input auto|post|sendinput
 ```
+
+`--input` 三档（默认 `auto`）：`post`=只用 `PostMessage`（永不抢前台，真投递不了就报 `applied_but_unverified`）；
+`auto`=先 post，某类操作连续 2 次未验证只把**该类**降级到 `SendInput`；
+`sendinput`=旧行为（要求游戏在前台）。当前档位与降级情况看 `/api/status` 的 `inputMode/inputChannel/inputFallbacks/inputForcedOps`。
 
 > 注意：在某些沙箱环境里工作区编译出的 exe 会被降完整性级别导致 `OpenProcess` 被拒，
 > 此时用 `dotnet exec GameBridge.dll`（或 `dotnet run`）代替直接跑 exe。普通机器无此问题。
@@ -299,12 +307,14 @@ GameBridge/
     CombatSnapshot.cs      战斗快照契约记录 + IStateReader
     MapSnapshot.cs         地图有向图契约
     ActionOutcome.cs       动作结果契约（ok/status/reason + 调试坐标）
+    InputProbe.cs          输入通道自检结果契约（verdict/光标是否移动/前台是否被抢）
   src/Reading/             ClrMD 只读读取
     ClrmdStateReader.cs    ClrMD 只读快照（懒附加/重附加、字段缓存、撕裂重读）
     ClrmdStateReader.Run.cs      /api/run：D1~D10 屏幕判别 + run 元信息/玩家/房间/奖励/选卡/局终负载
     ClrmdStateReader.Screens.cs  事件/商店/休息/宝箱四屏读取（P3）
     ClrmdStateReader.Map.cs      /api/map：整张有向图
     ClrmdStateReader.Loc.cs      活体语言码 + 卡牌实例动态变量（供 /api/card-text）
+    ClrmdStateReader.Probe.cs    输入自检用：手牌 holder 列表 + 当前 FocusedHolder 原生指针
     ClrReadHelper.cs       底层读取助手（List/Dictionary/decimal/Nullable…）
     CardCatalog.cs         726 张卡属性目录（v0.114.0 反编译生成）
   src/Loc/                 本地化文本（离线 PCK，按需查 + 进程内缓存）
@@ -327,7 +337,9 @@ GameBridge/
     NativeUi.cs            托管节点→NativePtr→矩形中心（Hitbox 后代兜底）
     GameWindow.cs          窗口查找/客户区/AttachThreadInput 切前台
     ScreenCapture.cs       客户区截屏（D3D12 窗口同样有效）
-    InputSender.cs         SendInput + 前台安全阀
+    InputChannel.cs        PostMessage / SendInput 两条输入通道 + 逐类回退策略
+    InputProbeRunner.cs    输入通道自检（清焦点 → 悬停一个 holder → 回读焦点 + 采样光标/前台）
+    InputSender.cs         输入门面：选通道、打日志、按类登记"发了但未验证"
   src/Server/              HTTP 与日志
     BridgeServer.cs        手写 HTTP/1.1（127.0.0.1，免 URL ACL）
     BridgeLog.cs           全链路日志（cli/http/act/seq/input）
@@ -343,7 +355,7 @@ GameBridge/
 - API 契约：[docs/bridge-state-api.md](docs/bridge-state-api.md)
 - 阶段与待办：[docs/handoff-fullrun-api.md](docs/handoff-fullrun-api.md)
 - **二次开发指南：[agent.md](agent.md)**（架构、代码地图、新增一屏步骤、已知坑）
-- 测试：`tools/SeqTest`（147 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
+- 测试：`tools/SeqTest`（257 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
 
 ## 运行日志
 
@@ -365,7 +377,9 @@ CLI 非 `serve` 命令只写文件、不回显，保证 stdout 只有结果 JSON
 
 ## 已知限制
 
-1. **必须在前台**：输入只能打到前台窗口；切不过来就报错，绝不乱按键。
+1. **输入通道分三档**（`--input`）：默认 `auto` 用 `PostMessage` 直投，不抢前台、不动光标；
+   某类操作连续 2 次"发了但未验证"时只把该类降级到 `SendInput`，此时才需要游戏在前台，切不过来就报错，绝不乱按键。
+   **"游戏处于后台时 post 是否仍生效"尚未实机验证**（无法在不强抢前台的前提下构造），只想不抢前台用 `--input post`。
 2. **截屏是桌面抓图**：被遮挡时截到遮挡物（状态读取不受影响，走内存）。
 3. **原生偏移绑定 Godot 4.5.1**：游戏更新引擎后需重新标定（`tools/NativeProbe` 可复现）。
 4. **全局 hook 未重放**：currentCost 含本地修正不含全局遗物修正；damage 是最近预览值而非结算值（实战误差极小）。

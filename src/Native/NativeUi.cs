@@ -127,7 +127,46 @@ internal static class NativeUi
     }
 
     /// <summary>
-    /// 可点击中心：优先节点自身矩形；零尺寸锚点（CardRow/NGridCardHolder 这类）退回
+    /// 可点击点，但**按虚拟屏（1920×1080）裁剪**：手牌这类卡片的几何中心会落在下沿之外
+    /// （实测手牌 holder 中心 y≈1130 > 1080），直接点中心等于点空。
+    /// 这里取"矩形 ∩ 虚拟屏"的交集中心；交集太小视为不可点，返回 null（不猜）。
+    /// </summary>
+    internal static (float X, float Y)? TryVisibleClickPoint(ulong nativePtr, ReadNativeMemory read)
+    {
+        if (nativePtr == 0)
+            return null;
+        if (TryVisibleCenter(nativePtr, read) is { } direct)
+            return direct;
+
+        ulong hitbox = FindDescendant(nativePtr, "Hitbox", read, 3);
+        if (hitbox != 0 && TryVisibleCenter(hitbox, read) is { } viaHitbox)
+            return viaHitbox;
+
+        return null;
+    }
+
+    private static (float X, float Y)? TryVisibleCenter(ulong nativePtr, ReadNativeMemory read)
+    {
+        if (!NativePositions.TryGlobalTransform(nativePtr, read, out float gx, out float gy, out float sx, out float sy))
+            return null;
+        if (!NativePositions.ReadRect(nativePtr + NativePositions.OfControlRect, read, out _, out _, out float w, out float h))
+            return null;
+        if (w <= 0 || h <= 0)
+            return null;
+
+        float x1 = gx, x2 = gx + sx * w;
+        float y1 = gy, y2 = gy + sy * h;
+        float left = MathF.Max(MathF.Min(x1, x2), 0f);
+        float right = MathF.Min(MathF.Max(x1, x2), 1920f);
+        float top = MathF.Max(MathF.Min(y1, y2), 0f);
+        float bottom = MathF.Min(MathF.Max(y1, y2), 1080f);
+        if (right - left < 4f || bottom - top < 4f)
+            return null;
+
+        return ((left + right) / 2f, (top + bottom) / 2f);
+    }
+
+    /// <summary>可点击中心：优先节点自身矩形；零尺寸锚点（CardRow/NGridCardHolder 这类）退回
     /// Hitbox 后代，再退回面积最大的可见后代 Control。读不到返回 null（不猜）。
     /// </summary>
     internal static (float X, float Y)? TryClickPoint(ulong nativePtr, ReadNativeMemory read)

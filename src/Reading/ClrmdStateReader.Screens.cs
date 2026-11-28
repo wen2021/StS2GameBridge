@@ -510,7 +510,7 @@ public sealed partial class ClrmdStateReader
                 Id = c.Id,
                 Upgraded = c.Upgraded,
                 Selected = false,
-                Screen = layoutExact ? TryNativeCenterOfNative(holders[i]) : null,
+                Screen = layoutExact ? TryHandHolderCenter(holders[i]) : null,
                 Visible = null,
             });
         }
@@ -536,16 +536,17 @@ public sealed partial class ClrmdStateReader
     }
 
     /// <summary>CardHolderContainer 的原生子节点（按容器顺序）；读不到返回空表。</summary>
-    private List<ulong> ReadHolderNodes(ulong hand)
+    private List<ulong> ReadHolderNodes(ulong hand) => ReadHolderNodes(hand, out _, out _);
+
+    /// <summary>同上，并把中间结果带出来（探针诊断用）。</summary>
+    private List<ulong> ReadHolderNodes(ulong hand, out ulong container, out ulong containerNative)
     {
         ClrReadHelper h = _helper!;
-        if (_readNative is null)
+        container = h.ReadAddr(hand, "<CardHolderContainer>k__BackingField");
+        containerNative = container != 0 ? NativeUi.NativePtr(h, container) : 0;
+        if (_readNative is null || containerNative == 0)
             return new List<ulong>();
-        ulong container = h.ReadAddr(hand, "<CardHolderContainer>k__BackingField");
-        if (container == 0)
-            return new List<ulong>();
-        ulong native = NativeUi.NativePtr(h, container);
-        return native == 0 ? new List<ulong>() : NativeUi.Children(native, _readNative);
+        return NativeUi.Children(containerNative, _readNative);
     }
 
     /// <summary>

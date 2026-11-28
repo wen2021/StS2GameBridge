@@ -74,4 +74,6 @@ public static class Codes
     public const string BadVersion = "bad_version";
     /// <summary>读状态失败（附加到了进程但读取报错）。</summary>
     public const string StateReadFailed = "state_read_failed";
+    /// <summary>后台通道投递失败（PostMessage 返回 false：UIPI/窗口已销毁/被过滤）。</summary>
+    public const string InputChannelFailed = "input_channel_failed";
 }

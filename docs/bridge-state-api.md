@@ -1041,3 +1041,64 @@ dotnet exec GameBridge.dll text DIVINE_RIGHT.description --vars Stars:1
 dotnet exec GameBridge.dll text BIG_FISH.pages.INITIAL.options.FISH.title,LEAVE.title --table events
 dotnet exec GameBridge.dll text RITUAL_POWER.title --lang eng
 ```
+
+## 25. 输入通道：默认不抢前台、不动光标
+
+执行层的输入有两条通道，`--input` 选择（全局参数，任何命令都生效）：
+
+| 模式 | 通道 | 抢前台 | 动物理光标 | 何时用 |
+|---|---|---|---|---|
+| `auto`（**默认**） | 先 `post`，某类操作连续 2 次未验证只把该类回退 `sendinput` | 仅回退后 | 仅回退后 | 日常；日志与 `/api/status` 会暴露回退 |
+| `post` | `PostMessage` 投递 `WM_*` | 从不 | 从不 | 你要同时用电脑时 |
+| `sendinput` | `SendInput` 全局注入（旧行为） | 是 | 是 | 排障/对照 |
+
+### 25.1 后台通道做了什么
+
+| 操作 | 消息 | 参数 |
+|---|---|---|
+| 移动 | `WM_MOUSEMOVE` | `lParam` = 客户区 (x,y) |
+| 左/右键 | `WM_LBUTTONDOWN/UP`、`WM_RBUTTONDOWN/UP` | `lParam` 同上，按下时 `wParam` 带 `MK_LBUTTON/MK_RBUTTON` |
+| 滚轮 | `WM_MOUSEWHEEL` | `wParam` 高字 = 格数×120（带符号），`lParam` = **屏幕**坐标 |
+| 按键 | `WM_KEYDOWN/UP` | `wParam` = VK；`lParam` 按 `重复次数|扫描码|扩展位|抬起位` 合成（见 `MessageParams.Key`） |
+
+实现约束（代码里写死，别破坏）：后台通道**禁止**调用 `SetCursorPos` / `ClipCursor` / `ShowCursor` / `SendInput`。
+它不激活窗口，所以也不违反"只读 + 模拟输入"的边界。
+
+### 25.2 自动回退怎么判
+
+不靠"点了以后观察反应"的试错：`DecisionActions.Act` 把每个动作的结果回报给 `InputSender.ReportOutcome`，
+按**操作类别**（Move / Button / Wheel / Key）累计"发了输入但没观测到声明的转换"，连续 2 次即把该类标为
+必须走 `sendinput`（`FallbackPolicy`，只触发一次并写日志）。已验证的动作会清零该类计数。
+
+### 25.3 验证通道是否可用（零副作用）
+
+```powershell
+dotnet exec GameBridge.dll inputprobe --input post            # 默认探测中间那张手牌
+dotnet exec GameBridge.dll inputprobe --input post --index 0  # 指定手牌下标
+```
+
+做法：读手牌 holder 的原生地址与命中区中心 → 先把鼠标移到客户区角落让焦点归零 → 经被测通道移到目标
+holder 中心 → 再读 `NPlayerHand.<FocusedHolder>`。**只移动鼠标、不点任何东西**，不改变游戏状态。
+
+结果字段：
+
+| 字段 | 含义 |
+|---|---|
+| `verdict` | `works`（事件被处理）/ `ignored`（发了没反应）/ `wrong_target`（响应了但不是目标）/ `no_holders` / `error` |
+| `cursorMoved` | 物理光标是否位移（后台通道必须 `false`） |
+| `foregroundStolen` | 前台窗口是否变化（后台通道必须 `false`） |
+| `targetInsideClient` | 目标点是否落在客户区内（`false` 说明坐标本身不可点，与通道无关） |
+
+### 25.4 状态上报
+
+`GET /api/status` 增加 `inputMode` / `inputChannel` / `inputFallbacks` / `inputForcedOps`，
+用来看"现在实际走哪条通道、有没有被迫回退"。
+
+### 25.5 已知边界
+
+- **手牌卡片底部会被窗口裁掉**：holder 几何中心常在虚拟屏下沿之外（实测 y≈1130 > 1080），
+  直接点中心等于点空。手牌点击点改取"矩形 ∩ 虚拟屏"的交集中心（`NativeUi.TryVisibleClickPoint`）。
+- hover 依赖真实光标进入窗口的部分逻辑仍以消息坐标为准，观感上可能出现"游戏内指针与实际指针不同位"。
+- 若游戏改用 Raw Input（`WM_INPUT`）读鼠标，post 的 `WM_MOUSEMOVE` 会被绕开——那类操作会靠 §25.2 自动回退。
+- **实机验证**（2026-11-28，游戏在前台，zhs）：`inputprobe --input post` → `verdict=works`，
+  `cursorMoved=false`，`foregroundStolen=false`。**"游戏在后台时仍生效"尚未实测**（需要把游戏切到后台后再跑一次）。

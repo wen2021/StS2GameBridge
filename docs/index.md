@@ -10,7 +10,7 @@
 
 给《Slay the Spire 2》（v0.114.0，Godot 4.5.1 Mono，.NET 9）做的**外置自动对局桥**。
 
-- **路线**：ClrMD 只读附加活体进程读模型 + Godot 原生内存读坐标 + Win32 `SendInput` 注入。零游戏文件改动、不靠截图/OCR。
+- **路线**：ClrMD 只读附加活体进程读模型 + Godot 原生内存读坐标 + Win32 输入注入（默认 `PostMessage` 后台消息，不抢前台；必要时按类回退 `SendInput`）。零游戏文件改动、不靠截图/OCR。
 - **产出**：局内全流程的"手和眼"——`/api/observe` 给语义化决策（phase + option id，无坐标），`/api/act` 执行（内部完成校验→点击→轮询验证）。
 - **不做的**：策略层；进阶/种子的精细控制（开局流程本身已支持：主菜单 → 单人 → 标准 → 选角 → Embark）；PvP。
 - **代码位置**：`tools/GameBridge`（仓库根就是这个目录）。
@@ -26,7 +26,7 @@ $env:GAMEBRIDGE_LOG='D:\makemod\sthes2\tools\GameBridge\gamebridge.log'   # 可�
 
 # 构建
 dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
-# 断言（211 条，不碰游戏）
+# 断言（257 条，不碰游戏）
 dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
 
 # 单次 CLI（必须用 dotnet exec，别用 apphost exe）
@@ -78,7 +78,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 
 | 路径 | 用途 |
 | --- | --- |
-| `tools/SeqTest/` | 239 条断言（假读器 + 真 HTTP 路径） |
+| `tools/SeqTest/` | 257 条断言（假读器 + 真 HTTP 路径 + 输入消息打包） |
 | `tools/NativeProbe/` | 原生节点树勘察探针 |
 | `tools/CardCatalogCheck/` | 卡目录编译自检 |
 | `sthes2/docs/full-decomp/`、`docs/dc/` | 反编译参考（3899 文件；根目录 `decomp/` 是过期 0.113.1，别用） |
@@ -95,9 +95,14 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 - 通用文本：`GET /api/text` / CLI `text` 已活体验证（cards/relics/potions/powers/events 跨表、变量缺失如实标注）。
 - 手牌选择态（`hand_select`）：改为按 uid 点 holder 命中区 + `_selectedCards` 回读校验，补了事件房内嵌战斗入口与
   `select:cancel`。**holder 点击与取消入口尚未实机跑过滤型选牌**（需要一张能触发从手牌选牌的牌）。
-- 测试：**239 断言全绿**；构建 0 错误（3 条既有可空性警告）。
+- 测试：**257 断言全绿**；构建 0 错误（3 条既有可空性警告）。
+- 输入通道：默认 `auto` = `PostMessage` 直投（**不抢前台、不动光标、不抢捕获**），某类操作连续 2 次
+  "发了但未验证"才把**该类**降级到 `SendInput`；`--input post|sendinput` 可强制。`inputprobe --input post`
+  在游戏前台实测 `verdict=works`、`cursorMoved=false`、`foregroundStolen=false`（细节见 `bridge-state-api.md §25`）。
+  **游戏在后台时 post 是否仍生效尚未验证**。顺带修了手牌 holder 几何中心落在虚拟屏下沿之外、
+  导致 `hand_select` 点空的问题（改取"矩形 ∩ 虚拟屏"交集中心）。
 - 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
-- Git：`main` 与 `origin/main` 同步，HEAD ≥ `c2df035`（P0/P1 声明转换、status 五态、stateVersion 已落地；工作区尚有未提交改动）。
+- Git：`main` 与 `origin/main` 同步，HEAD = `0721e51`（本地化文本 + 手牌按 uid 定位 + 失败码）；输入通道那一版提交后更新此行。
 
 ---
 
@@ -136,7 +141,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 - OPT-2 卡奖励合并（开卡屏 + 选第 N 张一个动作）
 - OPT-3 同 T6
 - OPT-4 请求流水日志（已随 `BridgeLog` 落地，可继续补断点记录）
-- OPT-5 后台输入通道（PostMessage 直投，需先验证 Godot 是否吃合成消息）
+- OPT-5 ✅ 后台输入通道（`PostMessage` 直投 + 逐类回退），见 `bridge-state-api.md §25`
 
 ---
 
@@ -152,7 +157,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 ### 6.2 开发纪律
 
 1. 改任何 payload 字段 → 立刻同步 `docs/bridge-state-api.md` + `README.md` + 断言，否则调用方和文档一起烂。
-2. 每次改动后必须跑：构建 + `SeqTest` 239 断言，全绿才算完成。
+2. 每次改动后必须跑：构建 + `SeqTest` 257 断言，全绿才算完成。
 3. 单测覆盖不到 UI/坐标，**涉及坐标的改动必须活体验证**（`observe` → `act` → `run` → 看日志 `[input]` 的真实点击坐标）。
 4. 新增一屏严格按 `agent.md §7` 的八步走，别自创流程。
 5. 先重读、不预测：每个动作前后都以真实快照为准，成功标准是"观测到状态变化"，不是"点了就当成功"。
@@ -162,7 +167,8 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 - **沙箱**：`D:\makemod` 下的构建/运行默认被拦，需要 `dangerouslyDisableSandbox=true`；改文件只能用编辑工具。
 - **每个新 pwsh 会话都要重设** `DOTNET_CLI_HOME` 与 `NUGET_PACKAGES`。
 - **apphost Low IL**：直接跑 `bin\...\GameBridge.exe` 会 `OpenProcess` 报 err 5，一律 `dotnet exec <dll>`。
-- **前台要求**：`SendInput` 需要游戏窗口在前台，`EnsureForeground` 失败会拒绝而不是盲点；自动化前手动把游戏切前台。
+- **前台要求**：只有回退到 `SendInput` 时才需要游戏窗口在前台（`EnsureForeground` 失败会拒绝而不是盲点）。
+  默认 `PostMessage` 通道无需前台；但"游戏真在后台时是否仍生效"未验证，所以自动化前仍建议把游戏切前台。
 - **日志**：默认写 dll 同目录 `gamebridge.log`，用 `GAMEBRIDGE_LOG` 指到可写目录；前缀 `[cli]/[http]/[act]/[seq]/[input]`。
 
 ### 6.4 最容易踩的技术坑（详情见 `agent.md §9`）
@@ -173,6 +179,8 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 4. 同名兄弟节点会被 Godot 改名（第二个起变 `@Control@N`），**定位容器再按顺序枚举**，别按名字全局找。
 5. `ToClient` 可能返回 null（虚拟坐标越界），网格滚动看 `visible/direction`，别直接判 null 就放弃。
 6. 选卡网格坐标用公式算（`cardSize=300×422×0.8`、`CardPadding=40`），别遍历卡牌节点。
+7. **手牌 holder 的几何中心在虚拟屏外**（实测中心 y≈1130 > 1080，客户区 y=799 > 高度 764）：直接点中心会点空，
+   必须取"矩形 ∩ 虚拟屏"的交集中心（`NativeUi.TryVisibleClickPoint` + `TryHandHolderCenter`），别用 `TryControlCenter`。
 
 ### 6.5 版本敏感（换游戏版本就得重做）
 

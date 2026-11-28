@@ -22,6 +22,19 @@ internal static class Native
 
     public const int SW_RESTORE = 9;
 
+    // ---- 窗口消息（后台通道用：只发消息，不激活窗口、不动光标）----------------
+    public const uint WM_KEYDOWN = 0x0100;
+    public const uint WM_KEYUP = 0x0101;
+    public const uint WM_MOUSEMOVE = 0x0200;
+    public const uint WM_LBUTTONDOWN = 0x0201;
+    public const uint WM_LBUTTONUP = 0x0202;
+    public const uint WM_RBUTTONDOWN = 0x0204;
+    public const uint WM_RBUTTONUP = 0x0205;
+    public const uint WM_MOUSEWHEEL = 0x020A;
+
+    public const int MK_LBUTTON = 0x0001;
+    public const int MK_RBUTTON = 0x0002;
+
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT
     {
@@ -114,6 +127,20 @@ internal static class Native
 
     [DllImport("kernel32.dll")]
     public static extern uint GetCurrentThreadId();
+
+    /// <summary>往窗口消息队列投递（不激活窗口、不移动光标）。返回 false 时用 GetLastError 看原因。</summary>
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    /// <summary>虚拟键 → 扫描码（合成 WM_KEYDOWN 的 lParam 需要）。uMapType=0 即 MAPVK_VK_TO_VSC。</summary>
+    [DllImport("user32.dll")]
+    public static extern uint MapVirtualKey(uint uCode, uint uMapType);
+
+    [DllImport("user32.dll")]
+    public static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
 
     /// <summary>Per-Monitor V2 感知，避免截屏坐标被 DPI 缩放。</summary>
     public static void EnableDpiAwareness()

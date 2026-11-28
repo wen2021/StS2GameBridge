@@ -770,6 +770,17 @@ public sealed partial class ClrmdStateReader
         return NativeUi.ToClient(NativeUi.TryClickPoint(nativePtr, _readNative), _window.ClientRect);
     }
 
+    /// <summary>
+    /// 手牌 holder 的点击点：手牌卡片底部会被窗口裁掉，几何中心常在可视区外，
+    /// 所以按"矩形 ∩ 虚拟屏"取交集中心（见 NativeUi.TryVisibleClickPoint）。
+    /// </summary>
+    private ScreenPoint? TryHandHolderCenter(ulong nativeHolder)
+    {
+        if (nativeHolder == 0 || _readNative is null)
+            return null;
+        return NativeUi.ToClient(NativeUi.TryVisibleClickPoint(nativeHolder, _readNative), _window.ClientRect);
+    }
+
     // ---- 小工具 -------------------------------------------------------------
 
     /// <summary>读 List&lt;T&gt; 或 T[]（IReadOnlyList 字段的运行时实现两种都可能）。</summary>
