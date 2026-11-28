@@ -102,7 +102,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
   **游戏在后台时 post 是否仍生效尚未验证**。顺带修了手牌 holder 几何中心落在虚拟屏下沿之外、
   导致 `hand_select` 点空的问题（改取"矩形 ∩ 虚拟屏"交集中心）。
 - 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
-- Git：`main` 与 `origin/main` 同步，HEAD = `0721e51`（本地化文本 + 手牌按 uid 定位 + 失败码）；输入通道那一版提交后更新此行。
+- Git：`main` 与 `origin/main` 同步，HEAD = `a3448ca`（输入默认 `PostMessage` 后台通道 + `inputprobe` + 手牌点击点修复）。
 
 ---
 
