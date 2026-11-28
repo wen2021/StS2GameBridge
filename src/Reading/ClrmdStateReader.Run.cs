@@ -59,24 +59,7 @@ public sealed partial class ClrmdStateReader
         RootType = rootType,
     };
 
-    // ---- 主菜单 -------------------------------------------------------------
-
-    private RunSnapshot ReadMenuScreen(ulong menu)
-    {
-        ClrReadHelper h = _helper!;
-        ulong patchNotes = h.ReadAddr(menu, "<PatchNotesScreen>k__BackingField");
-        if (patchNotes != 0 && h.ReadBool(patchNotes, "<IsOpen>k__BackingField"))
-            return Basic("menu.patch_notes", "NMainMenu", null);
-
-        ulong submenuStack = h.ReadAddr(menu, "<SubmenuStack>k__BackingField");
-        ulong submenus = submenuStack != 0 ? h.ReadAddr(submenuStack, "_submenus") : 0;
-        // Stack<T> 的 BCL 布局 _size（栈顶类型读取未验证，见 p0-screen-machine V2）
-        int count = submenus != 0 ? h.ReadInt(submenus, "_size") : 0;
-        if (count > 0)
-            return Basic("menu.submenu", "NMainMenu", $"submenus={count}");
-
-        return Basic("menu", "NMainMenu", null);
-    }
+    // ---- 主菜单（实现在 ClrmdStateReader.Menu.cs）---------------------------
 
     // ---- 局内 ---------------------------------------------------------------
 
@@ -217,6 +200,12 @@ public sealed partial class ClrmdStateReader
             ulong proceedButton = h.ReadAddr(overlayTop, "_proceedButton");
             snapshot = snapshot with { Ui = new ScreenUi { Proceed = TryNativeCenter(proceedButton) } };
         }
+
+        if (screen is "pause" && capstone != 0)
+            snapshot = snapshot with { Pause = ReadPausePayload(capstone) };
+
+        if (screen is "modal" && modal != 0)
+            snapshot = snapshot with { Modal = ReadModalPayload(modal) };
 
         if (screen is "combat" or "combat_post" or "event_combat")
             snapshot = snapshot with { Combat = ReadCore() };

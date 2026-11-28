@@ -39,16 +39,18 @@ public sealed class RunActions
         ScreenPoint at = item.Screen;
         _input.Click(at.X, at.Y);
 
-        RunSnapshot after = WaitForChange(before, 2500, out bool changed);
+        RunSnapshot after = WaitForChange(before, Expected.RewardTaken(index), 2500, out bool applied);
         return new ActionOutcome
         {
-            Ok = changed,
-            Status = changed ? "selected" : "unverified",
+            Ok = applied,
+            Status = applied ? "selected" : "applied_but_unverified",
             ClickedAt = at,
             ScreenBefore = before.Screen,
             ScreenAfter = after.Ok ? after.Screen : null,
             RewardsAfter = after.Rewards?.Items.Count,
-            Reason = changed ? null : "state did not change after click",
+            Reason = applied ? null : $"declared transition '{Expected.RewardTaken(index).Name}' not observed after click",
+            RetryAfterMs = applied ? null : 150,
+            SnapshotAfter = after,
         };
     }
 
@@ -68,16 +70,18 @@ public sealed class RunActions
         ScreenPoint at = proceed;
         _input.Click(at.X, at.Y);
 
-        RunSnapshot after = WaitForChange(before, 2500, out bool changed);
+        RunSnapshot after = WaitForChange(before, Expected.RewardsLeft, 2500, out bool applied);
         return new ActionOutcome
         {
-            Ok = changed,
-            Status = changed ? "skipped" : "unverified",
+            Ok = applied,
+            Status = applied ? "skipped" : "applied_but_unverified",
             ClickedAt = at,
             ScreenBefore = before.Screen,
             ScreenAfter = after.Ok ? after.Screen : null,
             RewardsAfter = after.Rewards?.Items.Count,
-            Reason = changed ? null : "state did not change after click",
+            Reason = applied ? null : $"declared transition '{Expected.RewardsLeft.Name}' not observed after click",
+            RetryAfterMs = applied ? null : 150,
+            SnapshotAfter = after,
         };
     }
 
@@ -104,22 +108,24 @@ public sealed class RunActions
         ScreenPoint at = option.Screen;
         _input.Click(at.X, at.Y);
 
-        RunSnapshot after = WaitForChange(before, 2500, out bool changed);
+        RunSnapshot after = WaitForChange(before, Expected.CardRewardTaken, 2500, out bool applied);
         return new ActionOutcome
         {
-            Ok = changed,
-            Status = changed ? "selected" : "unverified",
+            Ok = applied,
+            Status = applied ? "selected" : "applied_but_unverified",
             ClickedAt = at,
             ScreenBefore = before.Screen,
             ScreenAfter = after.Ok ? after.Screen : null,
-            Reason = changed ? null : "state did not change after click",
+            Reason = applied ? null : $"declared transition '{Expected.CardRewardTaken.Name}' not observed after click",
+            RetryAfterMs = applied ? null : 150,
+            SnapshotAfter = after,
         };
     }
 
-    /// <summary>轮询重读，直到与 before 出现可观测差异（屏幕/奖励集合/已领取状态）。</summary>
-    private RunSnapshot WaitForChange(RunSnapshot before, int timeoutMs, out bool changed)
+    /// <summary>轮询重读，直到观测到该动作**声明**的转换（不再用"任何差异"。</summary>
+    private RunSnapshot WaitForChange(RunSnapshot before, Transition expected, int timeoutMs, out bool applied)
     {
-        var deadline = Environment.TickCount64 + timeoutMs;
+        long deadline = Environment.TickCount64 + timeoutMs;
         RunSnapshot last = before;
         while (Environment.TickCount64 < deadline)
         {
@@ -128,37 +134,15 @@ public sealed class RunActions
             if (!now.Ok)
                 continue;
             last = now;
-            if (HasChanged(before, now))
+            if (expected.Holds(before, now))
             {
-                changed = true;
+                applied = true;
                 return now;
             }
         }
-        changed = false;
+        applied = false;
         return last;
     }
 
-    private static bool HasChanged(RunSnapshot before, RunSnapshot after)
-    {
-        if (before.Screen != after.Screen)
-            return true;
-
-        RewardsPayload? b = before.Rewards;
-        RewardsPayload? a = after.Rewards;
-        if (b is null && a is null)
-            return false;
-        if (b is null || a is null)
-            return true;
-        if (b.SetId != a.SetId || b.Items.Count != a.Items.Count || a.ButtonsLeft != b.ButtonsLeft)
-            return true;
-
-        for (int i = 0; i < Math.Min(b.Items.Count, a.Items.Count); i++)
-        {
-            if (b.Items[i].Taken != a.Items[i].Taken)
-                return true;
-        }
-        return false;
-    }
-
-    private static ActionOutcome Fail(string reason) => ActionOutcome.Fail(reason);
+    private static ActionOutcome Fail(string reason, string status = "failed") => ActionOutcome.Fail(reason, status);
 }

@@ -50,6 +50,12 @@ public sealed record RunSnapshot
     public RelicSelectPayload? RelicSelect { get; init; }
     /// <summary>仅 screen==game_over 时附带：终局按钮坐标。</summary>
     public GameOverPayload? GameOver { get; init; }
+    /// <summary>screen 属于主菜单族（menu*）时附带：层、按钮、角色列表。</summary>
+    public MenuPayload? Menu { get; init; }
+    /// <summary>screen==pause 时附带：暂停菜单按钮（含"放弃本局"）。</summary>
+    public PausePayload? Pause { get; init; }
+    /// <summary>screen==modal 时附带：通用确认弹窗的 yes/no 坐标。</summary>
+    public ModalPayload? Modal { get; init; }
     public RunEndInfo? End { get; init; }
 
     public static RunSnapshot Failure(string error, bool attached) => new()
@@ -204,4 +210,70 @@ public sealed record RunEndInfo
 public interface IRunStateReader
 {
     RunSnapshot ReadRun();
+}
+
+/// <summary>
+/// 主菜单族负载（screen=menu / menu.submenu / menu.patch_notes / menu.modal / menu.character_select）。
+/// 字段来源（v0.114 full-decomp）：NMainMenu.<SubmenuStack>k__BackingField 的 Stack 栈顶决定层；
+/// NMainMenu._readRunSaveResult 非空 ⇔ HasRunSave（RefreshButtons 据此切换三颗按钮可见性）。
+/// </summary>
+public sealed record MenuPayload
+{
+    /// <summary>main | singleplayer | character_select | patch_notes | modal | other | unknown。
+    /// 默认 unknown（fail-closed）：读不到层就不给任何按钮，绝不退化成"看起来在主菜单"。</summary>
+    public string Layer { get; init; } = "unknown";
+    /// <summary>子菜单栈顶运行时类型短名（main 层为 null）。</summary>
+    public string? LayerType { get; init; }
+    /// <summary>补丁说明屏是否打开（打开时主菜单按钮全被盖住）。</summary>
+    public bool PatchNotesOpen { get; init; }
+    /// <summary>是否存在可继续的存档（主菜单 continue/abandon 与 singleplayer 互斥）。</summary>
+    public bool HasSavedRun { get; init; }
+    public List<MenuButtonInfo> Buttons { get; init; } = new();
+    /// <summary>layer=character_select 时的角色按钮（顺序即 UI 顺序）。</summary>
+    public List<MenuCharacterInfo> Characters { get; init; } = new();
+    /// <summary>已选角色 id（未选为 null）。</summary>
+    public string? SelectedCharacter { get; init; }
+    /// <summary>Embark 是否可用（已选且该角色未锁定）。</summary>
+    public bool CanConfirm { get; init; }
+    /// <summary>当前激活难度（StartRunLobby.Ascension）。</summary>
+    public int Ascension { get; init; }
+}
+
+public sealed record MenuButtonInfo
+{
+    /// <summary>按钮语义 id（不含 "menu:" 前缀）：continue | abandon | singleplayer | multiplayer | settings |
+    /// standard | daily | dread | blitz | custom | back | confirm | patch_notes_back | modal_yes | modal_no。</summary>
+    public string Id { get; init; } = "";
+    public string Label { get; init; } = "";
+    public bool Enabled { get; init; } = true;
+    public bool Visible { get; init; } = true;
+    public ScreenPoint? Screen { get; init; }
+}
+
+public sealed record MenuCharacterInfo
+{
+    public int Index { get; init; }
+    /// <summary>角色模型 id（如 IRONCLAD）。</summary>
+    public string Id { get; init; } = "";
+    /// <summary>未解锁：可以点但 Embark 会被禁用。</summary>
+    public bool Locked { get; init; }
+    public bool Selected { get; init; }
+    /// <summary>"随机角色"按钮。</summary>
+    public bool Random { get; init; }
+    public ScreenPoint? Screen { get; init; }
+}
+
+/// <summary>暂停菜单（capstone type=4 → NPauseMenu）：按钮语义 id 与主菜单一致，不含坐标语义。</summary>
+public sealed record PausePayload
+{
+    public List<MenuButtonInfo> Buttons { get; init; } = new();
+}
+
+/// <summary>通用确认弹窗（NModalContainer.OpenModal + NVerticalPopup）。</summary>
+public sealed record ModalPayload
+{
+    /// <summary>弹窗运行时类型短名（如 NAbandonRunConfirmPopup）。</summary>
+    public string Type { get; init; } = "";
+    public ScreenPoint? Yes { get; init; }
+    public ScreenPoint? No { get; init; }
 }

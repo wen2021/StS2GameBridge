@@ -141,8 +141,10 @@ public sealed class SequencePlayer
 
     /// <summary>选牌后到点击/Down 的等待（目标界面出现）。</summary>
     public int SelectToPlayDelayMs { get; init; } = 450;
-    /// <summary>endTurn 步等待 playerTurn 变化的超时。</summary>
-    public int EndTurnTimeoutMs { get; init; } = 3000;
+    /// <summary>endTurn 步等待"轮次前进且进入 Play 阶段"的超时。
+    /// 实测单场小怪：敌人回合约 4.8s + 新回合 Start 约 1.4s ≈ 6.2s，故留到 10s；
+    /// 判据本身是状态机（phase==3），这里只是防无限等待的兜底。</summary>
+    public int EndTurnTimeoutMs { get; init; } = 10000;
     /// <summary>endTurn 轮询间隔。</summary>
     public int PollIntervalMs { get; init; } = 150;
 
@@ -472,8 +474,10 @@ public sealed class SequencePlayer
                 sawEnemyTurn = true;
                 continue;
             }
-            // 判定标准：回到玩家回合且轮次号前进（RoundNumber 每轮 +1）。
-            if (s.Turn > roundBefore)
+            // 判定标准：轮次号前进，并且进入 Play 阶段（PlayerTurnPhase=3）。
+            // 这是游戏自己的状态机，比"手牌非空"或"等固定时间"都可靠：
+            // 实测新回合 phase=1(Start) 时手牌可能已经 5 张，只有 phase=3 才真正可操作。
+            if (s.Turn > roundBefore && s.Phase == 3)
             {
                 return new StepResult
                 {
@@ -492,7 +496,7 @@ public sealed class SequencePlayer
             Status = "failed",
             EnergyBefore = energyBefore,
             Reason = $"end turn timeout ({EndTurnTimeoutMs}ms): round still {roundBefore}"
-                     + (sawEnemyTurn ? " (enemy turn started but next round never arrived)" : " (no reaction to end turn key)"),
+                     + (sawEnemyTurn ? " or Play phase not reached yet" : " (no reaction to end turn key)"),
         };
     }
 

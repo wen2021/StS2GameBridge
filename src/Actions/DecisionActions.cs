@@ -4,7 +4,8 @@ namespace GameBridge;
 
 /// <summary>
 /// 决策层动作入口（POST /api/act）：只收语义 id，坐标/按钮/滚动/时序全部在执行层内部完成。
-/// id 规则见 <see cref="ObserveOption.Id"/>：play:&lt;uid&gt; / reward:&lt;type&gt;:&lt;index&gt; / card:&lt;i&gt; / enemy:&lt;uid&gt; / skip / endturn。
+/// id 规则见 <see cref="ObserveOption.Id"/>：play:&lt;uid&gt; / reward:&lt;type&gt;:&lt;index&gt; / card:&lt;i&gt; / enemy:&lt;uid&gt; /
+/// skip / endturn / menu:&lt;button&gt; / char:&lt;index&gt;|confirm|back。
 /// </summary>
 public sealed class DecisionActions
 {
@@ -32,10 +33,42 @@ public sealed class DecisionActions
     }
 
     /// <summary>执行一个语义动作；target 仅 play:* 用（enemy:&lt;uid&gt; / none / 省略=first）。</summary>
-    public ActionOutcome Act(string id, string? target)
+    public ActionOutcome Act(string id, string? target) => Act(id, target, version: null);
+
+    /// <summary>
+    /// 执行一个语义动作。<paramref name="version"/> 是调用方读到的
+    /// <see cref="ObserveSnapshot.StateVersion"/>：与当前不符说明世界已变，直接 stale_choice，不发输入。
+    /// </summary>
+    public ActionOutcome Act(string id, string? target, long? version)
     {
+        if (version is { } expectedVersion)
+        {
+            RunSnapshot now = _run.ReadRun();
+            long currentVersion = ObserveView.Version(now);
+            if (!now.Ok || currentVersion != expectedVersion)
+            {
+                BridgeLog.Write($"[act] id={id} stale: version {expectedVersion} != {currentVersion}");
+                return new ActionOutcome
+                {
+                    Ok = false,
+                    Status = "stale_choice",
+                    Reason = $"state version changed ({expectedVersion} -> {currentVersion}); re-read and choose again",
+                    ScreenAfter = now.Ok ? now.Screen : null,
+                    State = now.Ok ? ObserveView.Build(now) : null,
+                };
+            }
+        }
+
         BridgeLog.Write($"[act] id={id} target={target}");
         ActionOutcome outcome = ActCore(id, target);
+
+        // act 直接带出新状态：循环下一次迭代不用再读一次（"做出选择 + process(返回值)"）。
+        RunSnapshot? after = outcome.SnapshotAfter;
+        if (after is null && outcome.Status is "applied" or "applied_but_unverified")
+            after = _run.ReadRun();
+        if (after is { Ok: true })
+            outcome = outcome with { State = ObserveView.Build(after) };
+
         BridgeLog.Write($"[act] id={id} => ok={outcome.Ok} status={outcome.Status} "
                         + $"screen={outcome.ScreenBefore}->{outcome.ScreenAfter} clickedAt={outcome.ClickedAt} reason={outcome.Reason}");
         return outcome;
@@ -89,10 +122,70 @@ public sealed class DecisionActions
         if (id.StartsWith("potion:", StringComparison.Ordinal))
             return ActPotion(id, target);
 
+        if (id.StartsWith("menu:", StringComparison.Ordinal))
+            return ActMenu(id);
+
+        if (id.StartsWith("pause:", StringComparison.Ordinal))
+        {
+            if (_screens is null)
+                return ActionOutcome.Fail("screen actions not configured");
+            string button = id.AsSpan("pause:".Length).ToString();
+            return button.Length == 0
+                ? ActionOutcome.Fail($"bad pause id: {id} (expected pause:<button>)")
+                : _screens.PauseAction(button);
+        }
+
+        if (id.StartsWith("modal:", StringComparison.Ordinal))
+        {
+            if (_screens is null)
+                return ActionOutcome.Fail("screen actions not configured");
+            string verb = id.AsSpan("modal:".Length).ToString();
+            return verb switch
+            {
+                "yes" => _screens.ModalAction(true),
+                "no" => _screens.ModalAction(false),
+                _ => ActionOutcome.Fail($"bad modal id: {id} (expected modal:yes | modal:no)"),
+            };
+        }
+
+        if (id == "quit:main_menu")
+            return _screens?.QuitToMainMenu() ?? ActionOutcome.Fail("screen actions not configured");
+
+        if (id.StartsWith("char:", StringComparison.Ordinal))
+            return ActChar(id);
+
         if (id.StartsWith("play:", StringComparison.Ordinal))
             return ActPlay(id, target);
 
         return ActionOutcome.Fail($"unsupported action id: {id}");
+    }
+
+    /// <summary>menu:&lt;button&gt; 主菜单族按钮。</summary>
+    private ActionOutcome ActMenu(string id)
+    {
+        if (_screens is null)
+            return ActionOutcome.Fail("screen actions not configured");
+
+        string button = id.AsSpan("menu:".Length).ToString();
+        if (button.Length == 0)
+            return ActionOutcome.Fail($"bad menu id: {id} (expected menu:<button>)");
+        return _screens.MenuAction(button);
+    }
+
+    /// <summary>char:&lt;index&gt; 选角色；char:confirm 开局；char:back 返回单人子菜单。</summary>
+    private ActionOutcome ActChar(string id)
+    {
+        if (_screens is null)
+            return ActionOutcome.Fail("screen actions not configured");
+
+        string tail = id.AsSpan("char:".Length).ToString();
+        if (tail == "confirm")
+            return _screens.ConfirmCharacter();
+        if (tail == "back")
+            return _screens.MenuAction("back");
+        if (!int.TryParse(tail, out int index))
+            return ActionOutcome.Fail($"bad char id: {id} (expected char:<index> | char:confirm | char:back)");
+        return _screens.SelectCharacter(index);
     }
 
     /// <summary>relic:&lt;i&gt; 选遗物；relic:skip 跳过。</summary>

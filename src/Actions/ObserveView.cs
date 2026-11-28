@@ -10,8 +10,13 @@ public sealed record ObserveSnapshot
     public string? Error { get; init; }
 
     /// <summary>决策域相位：combat | reward_choice | card_choice | relic_choice | map_choice |
-    /// event_choice | shop | rest | treasure | game_over | menu | waiting | unknown。</summary>
+    /// event_choice | shop | rest | treasure | game_over | menu | character_select | pause | modal | waiting | unknown。</summary>
     public string Phase { get; init; } = "unknown";
+    /// <summary>true=此刻返回的 options/also 中的动作可立即执行；
+    /// false=游戏处于过渡态（动画/抽牌/敌人行动/加载），任何动作都不该发，
+    /// 应等 <see cref="RetryAfterMs"/> 后重读。这是"现在能不能操作"的唯一判据。</summary>
+    public bool Interactive { get; init; }
+
     /// <summary>true=动画/过渡/不是我的回合，唯一正确反应是隔 <see cref="RetryAfterMs"/> 再读一次。</summary>
     public bool Waiting { get; init; }
     public string? WaitingReason { get; init; }
@@ -34,6 +39,12 @@ public sealed record ObserveSnapshot
 
     /// <summary>phase==map_choice 时的整张有向图（无坐标）。</summary>
     public MapGraph? Graph { get; init; }
+
+    /// <summary>phase==menu / character_select 时的主菜单层信息（无坐标）。</summary>
+    public ObserveMenu? Menu { get; init; }
+
+    /// <summary>staleness token：act 时带回它，世界已变则直接 stale_choice（不点空一次）。</summary>
+    public long? StateVersion { get; init; }
 
     /// <summary>调试用：底层屏幕枚举，决策层应忽略。</summary>
     public string? Screen { get; init; }
@@ -76,6 +87,9 @@ public sealed record ObserveCard
 public sealed record ObserveCombat
 {
     public int Turn { get; init; }
+    /// <summary>游戏自己的回合状态机（PlayerTurnPhase）：0=None 1=Start 2=AutoPrePlay
+    /// 3=Play（唯一可手动出牌）4=AutoPostPlay 5=End。是否可操作由它判定，不依赖时间。</summary>
+    public int Phase { get; init; }
     public int Energy { get; init; }
     public int MaxEnergy { get; init; }
     public PileSnapshot Piles { get; init; } = new();
@@ -103,10 +117,34 @@ public sealed record MapGraphNode
     public List<string> Children { get; init; } = new();
 }
 
+/// <summary>决策视图中的主菜单层信息：层 + 已选角色 + 能否开局（无坐标）。</summary>
+public sealed record ObserveMenu
+{
+    /// <summary>main | singleplayer | character_select | patch_notes | modal | other | unknown。
+    /// 默认必须是 unknown（fail-closed）：读不到就不能假装在主菜单本体，否则会拿主菜单坐标去点子菜单。</summary>
+    public string Layer { get; init; } = "unknown";
+    public bool HasSavedRun { get; init; }
+    public string? SelectedCharacter { get; init; }
+    public bool CanConfirm { get; init; }
+    public int Ascension { get; init; }
+}
+
 /// <summary>把执行层快照（<see cref="RunSnapshot"/>）翻译成决策视图。零额外读取。</summary>
 public static class ObserveView
 {
     public static ObserveSnapshot Build(RunSnapshot run)
+    {
+        ObserveSnapshot snap = BuildPhase(run);
+        return snap with
+        {
+            // 过渡态/未支持/没有可执行动作 → 不可交互。调用方只看这一个字段，不必自己推断时序。
+            Interactive = snap.Ok && !snap.Waiting && snap.Supported
+                          && (snap.Options.Any(o => o.Enabled) || snap.Also.Any(o => o.Enabled)),
+            StateVersion = run.Ok ? Version(run) : null,
+        };
+    }
+
+    private static ObserveSnapshot BuildPhase(RunSnapshot run)
     {
         if (!run.Ok)
             return ObserveSnapshot.Failure(run.Error ?? "run read failed");
@@ -147,11 +185,220 @@ public static class ObserveView
             case "menu":
             case "menu.submenu":
             case "menu.patch_notes":
-                return Unsupported(run, "menu", "main menu is out of scope");
+            case "menu.modal":
+                return BuildMenu(run);
+            case "menu.character_select":
+                return BuildCharacterSelect(run);
+            case "pause":
+                return BuildPause(run);
+            case "modal":
+                return BuildModal(run);
             default:
                 return Waiting(run, run.Screen, 500);
         }
     }
+
+    /// <summary>暂停菜单：选项 id = pause:&lt;button&gt;（resume/settings/give_up/...）。</summary>
+    private static ObserveSnapshot BuildPause(RunSnapshot run)
+    {
+        PausePayload? pause = run.Pause;
+        if (pause is null || pause.Buttons.Count == 0)
+            return Waiting(run, "pause_loading", 250);
+
+        var options = new List<ObserveOption>();
+        foreach (MenuButtonInfo b in pause.Buttons)
+        {
+            if (!b.Visible || b.Screen is null)
+                continue;
+            options.Add(new ObserveOption
+            {
+                Id = $"pause:{b.Id}",
+                Kind = "pause",
+                Label = b.Label,
+                Enabled = b.Enabled,
+            });
+        }
+
+        return new ObserveSnapshot
+        {
+            Ok = true,
+            Phase = "pause",
+            Options = options,
+            Player = Me(run),
+            Run = run.Run,
+            Screen = run.Screen,
+        };
+    }
+
+    /// <summary>通用确认弹窗：选项 id = modal:yes / modal:no。</summary>
+    private static ObserveSnapshot BuildModal(RunSnapshot run)
+    {
+        ModalPayload? modal = run.Modal;
+        var also = new List<ObserveOption>();
+        if (modal?.Yes is not null)
+            also.Add(new ObserveOption { Id = "modal:yes", Kind = "confirm", Label = "yes" });
+        if (modal?.No is not null)
+            also.Add(new ObserveOption { Id = "modal:no", Kind = "cancel", Label = "no" });
+
+        return new ObserveSnapshot
+        {
+            Ok = true,
+            Phase = "modal",
+            Also = also,
+            Player = Me(run),
+            Run = run.Run,
+            Screen = run.Screen,
+        };
+    }
+
+    /// <summary>主菜单族（含子菜单/补丁说明/确认弹窗）：选项 id = menu:&lt;button&gt;。</summary>
+    private static ObserveSnapshot BuildMenu(RunSnapshot run)
+    {
+        MenuPayload? menu = run.Menu;
+        if (menu is null)
+            return Waiting(run, "menu_loading", 250);
+        // fail-closed：层未知 = 不知道该点哪一层，宁可不给选择。
+        if (menu.Layer == "unknown")
+            return Waiting(run, "menu_layer_unknown", 250);
+
+        var options = new List<ObserveOption>();
+        foreach (MenuButtonInfo b in menu.Buttons)
+        {
+            if (!b.Visible || b.Screen is null)
+                continue;
+            options.Add(new ObserveOption
+            {
+                Id = $"menu:{b.Id}",
+                Kind = "menu",
+                Label = b.Label,
+                Enabled = b.Enabled,
+            });
+        }
+
+        return new ObserveSnapshot
+        {
+            Ok = true,
+            Phase = "menu",
+            Options = options,
+            Menu = MenuInfo(menu),
+            Player = Me(run),
+            Run = run.Run,
+            Screen = run.Screen,
+        };
+    }
+
+    /// <summary>角色选择屏：选项 id = char:&lt;index&gt;；also 里给 char:confirm / char:back。</summary>
+    private static ObserveSnapshot BuildCharacterSelect(RunSnapshot run)
+    {
+        MenuPayload? menu = run.Menu;
+        if (menu is null || menu.Characters.Count == 0)
+            return Waiting(run, "character_select_loading", 250);
+
+        var options = new List<ObserveOption>();
+        foreach (MenuCharacterInfo c in menu.Characters)
+        {
+            options.Add(new ObserveOption
+            {
+                Id = $"char:{c.Index}",
+                Kind = "character",
+                Label = c.Id,
+                Enabled = !c.Locked && c.Screen is not null,
+                Data = new Dictionary<string, object?>
+                {
+                    ["id"] = c.Id,
+                    ["locked"] = c.Locked,
+                    ["selected"] = c.Selected,
+                    ["random"] = c.Random,
+                },
+            });
+        }
+
+        var also = new List<ObserveOption>();
+        MenuButtonInfo? confirm = menu.Buttons.FirstOrDefault(b => b.Id == "confirm" && b.Visible);
+        if (confirm?.Screen is not null)
+            also.Add(new ObserveOption
+            {
+                Id = "char:confirm",
+                Kind = "confirm",
+                Label = "embark",
+                Enabled = menu.CanConfirm,
+            });
+        if (menu.Buttons.Any(b => b.Id == "back" && b.Visible && b.Screen is not null))
+            also.Add(new ObserveOption { Id = "char:back", Kind = "back", Label = "back" });
+
+        return new ObserveSnapshot
+        {
+            Ok = true,
+            Phase = "character_select",
+            Options = options,
+            Also = also,
+            Menu = MenuInfo(menu),
+            Player = Me(run),
+            Run = run.Run,
+            Screen = run.Screen,
+        };
+    }
+
+    /// <summary>
+    /// staleness token：屏幕/房间/轮次/奖励集/菜单层/选中角色 任一变化即变。
+    /// 它不是"一致性证明"（只读 + 不挂起做不到原子快照），而是"世界有没有变"的廉价信号：
+    /// 循环拿着旧 version 来 act 时，可以直接判 stale_choice，不必先点空一次。
+    /// </summary>
+    public static long Version(RunSnapshot run)
+    {
+        var parts = new List<string> { run.Screen, run.ScreenDetail ?? "" };
+        if (run.Combat is { } c)
+        {
+            parts.Add($"c:{c.Turn}/{c.Phase}/{c.InCombat}");
+            parts.Add($"h:{string.Join(",", c.Hand.Select(x => x.Slot))}");
+            parts.Add($"e:{string.Join(",", c.Enemies.Select(x => $"{x.Uid}={x.Hp}"))}");
+            parts.Add($"p:{c.Player?.Hp}/{c.Player?.Energy}/{c.Player?.Block}");
+        }
+        if (run.Combat is null)
+            parts.Add($"p:{run.Player?.Hp}/{run.Player?.Gold}/pot:{run.Player?.Potions.Count}");
+        if (run.Rewards is { } r)
+            parts.Add($"r:{r.SetId}/{r.ButtonsLeft}/{r.Items.Count}");
+        if (run.CardReward is { } cr)
+            parts.Add($"cr:{string.Join(",", cr.Options.Select(o => o.Id))}");
+        if (run.CardSelect is { } cs)
+            parts.Add($"cs:{cs.SelectedCount}/{cs.PreviewActive}/{string.Join(",", cs.Cards.Select(x => x.Index))}");
+        if (run.RelicSelect is { } rs)
+            parts.Add($"rs:{string.Join(",", rs.Relics.Select(x => x.Id))}");
+        if (run.Event is { } ev)
+            parts.Add($"ev:{ev.IsFinished}/{string.Join(",", ev.Options.Select(o => o.TextKey))}");
+        if (run.Shop is { } sh)
+            parts.Add($"sh:{sh.IsOpen}/{string.Join(",", sh.Entries.Select(x => $"{x.Index}={x.Stocked}"))}");
+        if (run.Rest is { } re)
+            parts.Add($"re:{string.Join(",", re.Options.Select(o => o.OptionId))}");
+        if (run.Treasure is { } tr)
+            parts.Add($"tr:{tr.RelicCollectionOpen}/{tr.ProceedState}");
+        if (run.Map is { } mp)
+            parts.Add($"mp:{mp.Current}/{string.Join(",", mp.Reachable)}");
+        if (run.Menu is { } m)
+            parts.Add($"m:{m.Layer}/{m.LayerType}/{m.SelectedCharacter}/{m.Buttons.Count}/{m.Characters.Count}");
+        if (run.Pause is { } pa)
+            parts.Add($"pa:{string.Join(",", pa.Buttons.Select(b => $"{b.Id}={b.Enabled}"))}");
+
+        // FNV-1a：稳定、无分配、跨进程一致（只用于相等比较）。
+        const ulong offset = 14695981039346656037UL;
+        const ulong prime = 1099511628211UL;
+        ulong hash = offset;
+        foreach (char ch in string.Join("|", parts))
+        {
+            hash ^= ch;
+            hash *= prime;
+        }
+        return unchecked((long)hash);
+    }
+
+    private static ObserveMenu MenuInfo(MenuPayload menu) => new()
+    {
+        Layer = menu.Layer,
+        HasSavedRun = menu.HasSavedRun,
+        SelectedCharacter = menu.SelectedCharacter,
+        CanConfirm = menu.CanConfirm,
+        Ascension = menu.Ascension,
+    };
 
     /// <summary>剥掉 UI 字段（牌组卡的 screen 等）后的玩家视图。</summary>
     private static ObservePlayer? Me(RunSnapshot run)
@@ -196,6 +443,16 @@ public static class ObserveView
         Screen = run.Screen,
     };
 
+    /// <summary>把 PlayerTurnPhase 数字翻成可读的等待原因，让调用方知道卡在哪个阶段。</summary>
+    private static string PhaseReason(int phase) => phase switch
+    {
+        1 => "turn_start",
+        2 => "auto_pre_play",
+        4 => "auto_post_play",
+        5 => "turn_end",
+        _ => $"phase_{phase}",
+    };
+
     private static ObserveSnapshot BuildCombat(RunSnapshot run)
     {
         CombatSnapshot? combat = run.Combat;
@@ -203,6 +460,11 @@ public static class ObserveView
             return Waiting(run, "combat_loading", 300);
         if (!combat.PlayerTurn)
             return Waiting(run, "not_my_turn", 300);
+        // 玩家回合但还没进 Play（抽牌/自动结算阶段）：用游戏自己的 PlayerTurnPhase 判定。
+        // 实测 phase=1(Start) 时手牌可能已经 5 张，所以"手牌非空"不能当就绪条件；
+        // 只有 phase=3(Play) 才是真正可出牌，这也避免了靠固定毫秒数猜动画。
+        if (combat.Phase != 3)
+            return Waiting(run, PhaseReason(combat.Phase), 120);
 
         var options = new List<ObserveOption>();
         foreach (CardSnapshot card in combat.Hand)
@@ -257,6 +519,7 @@ public static class ObserveView
                 : new ObserveCombat
                 {
                     Turn = combat.Turn,
+                    Phase = combat.Phase,
                     Energy = combat.Player.Energy,
                     MaxEnergy = combat.Player.MaxEnergy,
                     Piles = combat.Piles,
@@ -313,7 +576,8 @@ public static class ObserveView
         bool? win = run.End?.Win;
 
         var options = new List<ObserveOption>();
-        if (p?.ContinueScreen is not null)
+        // 按钮在终局动画期间是 Disable() 的：此刻不给选项（给了就是"点一下被吞"）。
+        if (p?.CanPress("continue") == true)
             options.Add(new ObserveOption
             {
                 Id = "game_over:continue",
@@ -321,7 +585,7 @@ public static class ObserveView
                 Label = "continue",
                 Data = new Dictionary<string, object?> { ["win"] = win },
             });
-        if (p?.MainMenuScreen is not null)
+        if (p?.CanPress("main_menu") == true)
             options.Add(new ObserveOption { Id = "game_over:main_menu", Kind = "cancel", Label = "mainMenu" });
 
         return new ObserveSnapshot

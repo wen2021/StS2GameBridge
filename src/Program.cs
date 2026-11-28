@@ -245,7 +245,7 @@ switch (command)
     {
         if (argIndex >= args.Length)
         {
-            Console.Error.WriteLine("用法: GameBridge act <id> [target]   例: act reward:gold:0 / act map:3,6 / act play:123456 enemy:789 / act skip");
+            Console.Error.WriteLine("用法: GameBridge act <id> [target] [--version N]   例: act reward:gold:0 / act map:3,6 / act play:123456 enemy:789 / act skip");
             return 2;
         }
         var reader = new ClrmdStateReader(window);
@@ -253,8 +253,18 @@ switch (command)
         var sequence = new SequencePlayer(reader, new GameActionsExecutor(actions, input, window));
         var decisions = new DecisionActions(reader, reader, runActions, sequence,
             new MapActions(reader, input), new ScreenActions(reader, input));
-        string? target = argIndex + 1 < args.Length ? args[argIndex + 1] : null;
-        var result = decisions.Act(args[argIndex], target);
+
+        var rest = args.Skip(argIndex).ToList();
+        long? version = null;
+        int versionFlag = rest.IndexOf("--version");
+        if (versionFlag > 0 && versionFlag + 1 < rest.Count && long.TryParse(rest[versionFlag + 1], out long parsedVersion))
+        {
+            version = parsedVersion;
+            rest.RemoveRange(versionFlag, 2);
+        }
+
+        string? target = rest.Count > 1 ? rest[1] : null;
+        var result = decisions.Act(rest[0], target, version);
         Console.WriteLine(JsonSerializer.Serialize(result, jsonOpts));
         return result.Ok ? 0 : 1;
     }

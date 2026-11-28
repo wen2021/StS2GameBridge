@@ -163,7 +163,20 @@ public sealed record GameOverPayload
     public ScreenPoint? ContinueScreen { get; init; }
     public ScreenPoint? ViewRunScreen { get; init; }
     public ScreenPoint? MainMenuScreen { get; init; }
+    /// <summary>按钮是否已启用（NClickableControl._isEnabled）。终局动画期间为 false，此刻点击会被吞。</summary>
+    public bool ContinueEnabled { get; init; }
+    public bool ViewRunEnabled { get; init; }
+    public bool MainMenuEnabled { get; init; }
     public bool? Win { get; init; }
+
+    /// <summary>该 verb 的按钮此刻是否可点：有坐标且已启用。</summary>
+    public bool CanPress(string verb) => verb switch
+    {
+        "continue" => ContinueScreen is not null && ContinueEnabled,
+        "view_run" => ViewRunScreen is not null && ViewRunEnabled,
+        "main_menu" => MainMenuScreen is not null && MainMenuEnabled,
+        _ => false,
+    };
 }
 
 /// <summary>顶栏药水槽（P4 药水动作）。坐标由 topbar → PotionContainer._holders 读取。</summary>

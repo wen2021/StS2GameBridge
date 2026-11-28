@@ -43,7 +43,7 @@ public sealed class ScreenActions
 
         ScreenPoint at = option.Screen;
         _input.Click(at.X, at.Y);
-        return VerifyChange(before, at, "selected");
+        return VerifyChange(before, at, "selected", Expected.EventOptionChosen(index));
     }
 
     // ---- 商店 ---------------------------------------------------------------
@@ -68,21 +68,15 @@ public sealed class ScreenActions
         ScreenPoint at = payload.OpenScreen;
         _input.Click(at.X, at.Y);
 
-        RunSnapshot after = WaitFor(before, s => s.Screen != "shop" || s.Shop is { IsOpen: true }, 4000, out bool opened);
-        if (opened)
-        {
-            // 等面板滑入稳定，后续读取的坐标才是最终位置。
-            Thread.Sleep(350);
-            after = _run.ReadRun();
-        }
+        RunSnapshot after = WaitFor(before, s => Expected.ShopOpened.Holds(before, s), 4000, out bool opened);
         return new ActionOutcome
         {
             Ok = opened,
-            Status = opened ? "opened" : "unverified",
+            Status = opened ? "opened" : "applied_but_unverified",
             ClickedAt = at,
             ScreenBefore = before.Screen,
             ScreenAfter = after.Ok ? after.Screen : null,
-            Reason = opened ? null : "shop inventory did not open after click",
+            Reason = opened ? null : $"declared transition '{Expected.ShopOpened.Name}' not observed after click",
         };
     }
 
@@ -113,7 +107,7 @@ public sealed class ScreenActions
 
         ScreenPoint at = entry.Screen;
         _input.Click(at.X, at.Y);
-        return VerifyChange(before, at, "bought");
+        return VerifyChange(before, at, "bought", Expected.ShopEntryBought(index));
     }
 
     /// <summary>shop:leave：先关货架（若展开），再点 ProceedButton 离开商店。</summary>
@@ -147,7 +141,7 @@ public sealed class ScreenActions
             return Fail("shop proceed button coordinate unavailable");
         ScreenPoint at = payload.ProceedScreen;
         _input.Click(at.X, at.Y);
-        return VerifyChange(before, at, "left");
+        return VerifyChange(before, at, "left", Expected.ShopLeft);
     }
 
     // ---- 休息处 -------------------------------------------------------------
@@ -176,7 +170,7 @@ public sealed class ScreenActions
 
         ScreenPoint at = option.Screen;
         _input.Click(at.X, at.Y);
-        return VerifyChange(before, at, "selected");
+        return VerifyChange(before, at, "selected", Expected.RestOptionUsed(optionId));
     }
 
     /// <summary>rest:skip：选项已清空时点 Proceed（跳过剩余休息选项）。</summary>
@@ -198,7 +192,7 @@ public sealed class ScreenActions
 
         ScreenPoint at = payload.ProceedScreen;
         _input.Click(at.X, at.Y);
-        return VerifyChange(before, at, "skipped");
+        return VerifyChange(before, at, "skipped", Expected.RestLeft);
     }
 
     // ---- 宝箱 ---------------------------------------------------------------
@@ -223,17 +217,15 @@ public sealed class ScreenActions
         ScreenPoint at = payload.ChestScreen;
         _input.Click(at.X, at.Y);
 
-        RunSnapshot after = WaitFor(before,
-            s => s.Screen != "treasure" || s.Treasure is { RelicCollectionOpen: true } || s.Treasure is { ProceedState: >= 2 },
-          4000, out bool opened);
+        RunSnapshot after = WaitFor(before, s => Expected.ChestOpened.Holds(before, s), 4000, out bool opened);
         return new ActionOutcome
         {
             Ok = opened,
-            Status = opened ? "opened" : "unverified",
+            Status = opened ? "opened" : "applied_but_unverified",
             ClickedAt = at,
             ScreenBefore = before.Screen,
             ScreenAfter = after.Ok ? after.Screen : null,
-            Reason = opened ? null : "chest did not open after click",
+            Reason = opened ? null : $"declared transition '{Expected.ChestOpened.Name}' not observed after click",
         };
     }
 
@@ -260,7 +252,7 @@ public sealed class ScreenActions
 
         ScreenPoint at = relic.Screen;
         _input.Click(at.X, at.Y);
-        return VerifyChange(before, at, "selected");
+        return VerifyChange(before, at, "selected", Expected.TreasureRelicTaken(index));
     }
 
     /// <summary>treasure:proceed / treasure:skip：点 ProceedButton（skip 要求按钮当前是 Skip）。</summary>
@@ -284,7 +276,7 @@ public sealed class ScreenActions
 
         ScreenPoint at = payload.ProceedScreen;
         _input.Click(at.X, at.Y);
-        return VerifyChange(before, at, requireSkip ? "skipped" : "proceeded");
+        return VerifyChange(before, at, requireSkip ? "skipped" : "proceeded", Expected.TreasureProceeded);
     }
 
     // ---- 选卡屏 -------------------------------------------------------------
@@ -315,15 +307,15 @@ public sealed class ScreenActions
 
             ScreenPoint bundleAt = bundle.Screen;
             _input.Click(bundleAt.X, bundleAt.Y);
-            RunSnapshot after = WaitFor(before, s => s.CardSelect is { PreviewActive: true }, ChangeTimeoutMs, out bool opened);
+            RunSnapshot after = WaitFor(before, s => Expected.CardPreviewOpened.Holds(before, s), ChangeTimeoutMs, out bool opened);
             return new ActionOutcome
             {
                 Ok = opened,
-                Status = opened ? "bundle_selected" : "unverified",
+                Status = opened ? "bundle_selected" : "applied_but_unverified",
                 ClickedAt = bundleAt,
                 ScreenBefore = before.Screen,
                 ScreenAfter = after.Ok ? after.Screen : null,
-                Reason = opened ? null : "bundle preview did not open",
+                Reason = opened ? null : $"declared transition '{Expected.CardPreviewOpened.Name}' not observed after click",
             };
         }
 
@@ -339,7 +331,7 @@ public sealed class ScreenActions
 
         bool willSelect = !card.Selected;
         _input.Click(at.X, at.Y);
-        return VerifyChange(before, at, willSelect ? "selected" : "deselected");
+        return VerifyChange(before, at, willSelect ? "selected" : "deselected", Expected.CardSelectionToggled(index));
     }
 
     /// <summary>card_select:confirm：预览态点 %PreviewConfirm；否则点主确认进入预览。</summary>
@@ -361,15 +353,15 @@ public sealed class ScreenActions
                 return Fail("preview confirm button coordinate unavailable");
             ScreenPoint at = payload.PreviewConfirmScreen;
             _input.Click(at.X, at.Y);
-            RunSnapshot after = WaitFor(before, s => s.Screen != "card_select", ChangeTimeoutMs, out bool done);
+            RunSnapshot after = WaitFor(before, s => Expected.CardSelectClosed.Holds(before, s), ChangeTimeoutMs, out bool done);
             return new ActionOutcome
             {
                 Ok = done,
-                Status = done ? "confirmed" : "unverified",
+                Status = done ? "confirmed" : "applied_but_unverified",
                 ClickedAt = at,
                 ScreenBefore = before.Screen,
                 ScreenAfter = after.Ok ? after.Screen : null,
-                Reason = done ? null : "card selection screen did not close after confirm",
+                Reason = done ? null : $"declared transition '{Expected.CardSelectClosed.Name}' not observed after click",
             };
         }
 
@@ -378,15 +370,15 @@ public sealed class ScreenActions
 
         ScreenPoint confirmAt = payload.ConfirmScreen;
         _input.Click(confirmAt.X, confirmAt.Y);
-        RunSnapshot preview = WaitFor(before, s => s.CardSelect is { PreviewActive: true }, ChangeTimeoutMs, out bool shown);
+        RunSnapshot preview = WaitFor(before, s => Expected.CardPreviewOpened.Holds(before, s), ChangeTimeoutMs, out bool shown);
         return new ActionOutcome
         {
             Ok = shown,
-            Status = shown ? "preview" : "unverified",
+            Status = shown ? "preview" : "applied_but_unverified",
             ClickedAt = confirmAt,
             ScreenBefore = before.Screen,
             ScreenAfter = preview.Ok ? preview.Screen : null,
-            Reason = shown ? null : "preview did not open after confirm",
+            Reason = shown ? null : $"declared transition '{Expected.CardPreviewOpened.Name}' not observed after click",
         };
     }
 
@@ -409,7 +401,7 @@ public sealed class ScreenActions
 
         ScreenPoint at = payload.CancelScreen;
         _input.Click(at.X, at.Y);
-        return VerifyChange(before, at, "cancelled");
+        return VerifyChange(before, at, "cancelled", Expected.CardSelectClosed);
     }
 
     /// <summary>card_select:skip：点 %SkipButton（仅 CanSkip 时可跳过整屏选择）。</summary>
@@ -429,7 +421,7 @@ public sealed class ScreenActions
 
         ScreenPoint at = payload.SkipScreen;
         _input.Click(at.X, at.Y);
-        return VerifyChange(before, at, "skipped");
+        return VerifyChange(before, at, "skipped", Expected.CardSelectClosed);
     }
 
     /// <summary>
@@ -450,14 +442,17 @@ public sealed class ScreenActions
 
             // Win32：正值 = 滚轮向前（向上滚），负值 = 向用户方向（向下滚）。
             _input.Wheel(p.GridCenter.X, p.GridCenter.Y, card.Direction == "above" ? 3 : -3);
-            Thread.Sleep(200);
-            RunSnapshot next = _run.ReadRun();
+            // 等"该卡进入可视区"这个声明条件，不再固定 sleep 赌滚动动画时长。
+            RunSnapshot next = WaitFor(snap, s => CardIsVisible(s, index), 1200, out _);
             if (!next.Ok || next.Screen != "card_select")
                 return null;
             snap = next;
         }
         return null;
     }
+
+    private static bool CardIsVisible(RunSnapshot s, int index)
+        => s.CardSelect?.Cards.FirstOrDefault(c => c.Index == index) is { Visible: true, Screen: not null };
 
     // ---- 三选一遗物 / 终局 ---------------------------------------------
 
@@ -478,10 +473,10 @@ public sealed class ScreenActions
 
         ScreenPoint at = relic.Screen;
         _input.Click(at.X, at.Y);
-        RunSnapshot after = WaitFor(before, s => s.Screen != "relic_select", ChangeTimeoutMs, out bool done);
+        RunSnapshot after = WaitFor(before, s => Expected.RelicSelectClosed.Holds(before, s), ChangeTimeoutMs, out bool done);
         return done
             ? Completed(at, before, after, "selected")
-            : Unverified(at, before, after, "relic selection screen did not close");
+            : Unverified(at, before, after, $"declared transition '{Expected.RelicSelectClosed.Name}' not observed");
     }
 
     /// <summary>relic:skip：点 "SkipButton" 跳过三选一。</summary>
@@ -498,39 +493,259 @@ public sealed class ScreenActions
             return Fail("relic skip button coordinate unavailable");
 
         _input.Click(at.X, at.Y);
-        RunSnapshot after = WaitFor(before, s => s.Screen != "relic_select", ChangeTimeoutMs, out bool done);
+        RunSnapshot after = WaitFor(before, s => Expected.RelicSelectClosed.Holds(before, s), ChangeTimeoutMs, out bool done);
         return done
             ? Completed(at, before, after, "skipped")
-            : Unverified(at, before, after, "relic selection screen did not close");
+            : Unverified(at, before, after, $"declared transition '{Expected.RelicSelectClosed.Name}' not observed");
     }
 
-    /// <summary>game_over:continue|view_run|main_menu：点对应按钮。</summary>
+    /// <summary>game_over:continue|view_run|main_menu：点对应按钮（按钮未启用时直接 not_ready，不发输入）。</summary>
     public ActionOutcome GameOverAction(string verb)
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
             return Fail($"run read failed: {before.Error}");
         if (before.Screen != "game_over")
-            return Fail($"not on game over screen (screen={before.Screen})");
+            return Fail($"not on game over screen (screen={before.Screen})", "stale_choice");
 
         GameOverPayload? p = before.GameOver;
-        ScreenPoint? at = verb switch
-        {
-            "continue" => p?.ContinueScreen,
-            "view_run" => p?.ViewRunScreen,
-            "main_menu" => p?.MainMenuScreen,
-            _ => null,
-        };
-        if (at is null)
-            return Fail($"game_over verb '{verb}' is not available");
+        if (p is null)
+            return Fail("game over payload unavailable", "not_ready");
+        if (!p.CanPress(verb))
+            return Fail($"game_over '{verb}' is not ready (enabled=false; the screen is still animating)",
+                "not_ready");
 
-        _input.Click(at!.X, at.Y);
-        RunSnapshot after = WaitFor(before,
-            s => s.Screen != "game_over" || Fingerprint(s) != Fingerprint(before),
-            3000, out bool changed);
-        return changed
+        ScreenPoint at = verb switch
+        {
+            "continue" => p.ContinueScreen!,
+            "view_run" => p.ViewRunScreen!,
+            _ => p.MainMenuScreen!,
+        };
+
+        _input.Click(at.X, at.Y);
+        Transition expected = Expected.GameOverHandled(verb);
+        RunSnapshot after = WaitFor(before, s => expected.Holds(before, s), 6000, out bool applied);
+        return applied
             ? Completed(at, before, after, verb == "main_menu" ? "returned_to_menu" : "clicked")
-            : Unverified(at, before, after, "game over screen did not react");
+            : Unverified(at, before, after, $"declared transition '{expected.Name}' not observed after click");
+    }
+
+    // ---- 局内：暂停 / 弹窗 / 退出到主菜单 -----------------------------------
+
+    /// <summary>pause:&lt;button&gt;：点暂停菜单按钮（resume/settings/compendium/give_up/disconnect/save_and_quit/back）。</summary>
+    public ActionOutcome PauseAction(string buttonId)
+    {
+        RunSnapshot before = _run.ReadRun();
+        if (!before.Ok)
+            return Fail($"run read failed: {before.Error}");
+        if (before.Screen != "pause")
+            return Fail($"not on pause menu (screen={before.Screen})", "stale_choice");
+
+        MenuButtonInfo? button = before.Pause?.Buttons.FirstOrDefault(b => b.Id == buttonId);
+        if (button is null)
+            return Fail($"pause button '{buttonId}' is not available"
+                        + $" (have: {string.Join(",", before.Pause?.Buttons.Select(b => b.Id) ?? Array.Empty<string>())})",
+                "stale_choice");
+        if (!button.Visible || button.Screen is null)
+            return Fail($"pause button '{buttonId}' is not clickable", "not_ready");
+        if (!button.Enabled)
+            return Fail($"pause button '{buttonId}' is disabled", "not_ready");
+
+        // 只有"放弃本局"会弹确认框，其余都是离开暂停屏。
+        Transition expected = buttonId == "give_up" ? Expected.AbandonConfirmOpened : Expected.PauseLeft;
+        ScreenPoint at = button.Screen;
+        _input.Click(at.X, at.Y);
+        return VerifyChange(before, at, "clicked", expected);
+    }
+
+    /// <summary>modal:yes|no：点通用确认弹窗的确认/取消。</summary>
+    public ActionOutcome ModalAction(bool yes)
+    {
+        RunSnapshot before = _run.ReadRun();
+        if (!before.Ok)
+            return Fail($"run read failed: {before.Error}");
+        if (before.Screen != "modal")
+            return Fail($"not on a modal screen (screen={before.Screen})", "stale_choice");
+
+        ScreenPoint? at = yes ? before.Modal?.Yes : before.Modal?.No;
+        if (at is null)
+            return Fail($"modal has no '{(yes ? "yes" : "no")}' button", "not_ready");
+
+        _input.Click(at.X, at.Y);
+        return VerifyChange(before, at, yes ? "confirmed" : "cancelled", Expected.ModalClosed);
+    }
+
+    /// <summary>
+    /// quit:main_menu —— 一句调用走完"局内 → 主菜单"（放弃本局）：
+    /// ESC 打开暂停 → give_up → 确认弹窗 yes → 局终屏 → main menu。
+    /// 每一步都复用原子动作 + 声明转换（含"按钮 enabled 才点"），不 sleep、不盲点。
+    /// </summary>
+    public ActionOutcome QuitToMainMenu()
+    {
+        RunSnapshot before = _run.ReadRun();
+        if (!before.Ok)
+            return Fail($"run read failed: {before.Error}");
+        if (before.Screen.StartsWith("menu", StringComparison.Ordinal))
+            return new ActionOutcome { Ok = true, Status = "already_in_menu", ScreenAfter = before.Screen };
+
+        ScreenPoint? lastAt = null;
+
+        // 1) 暂停菜单（局终屏不需要暂停，直接走第 4 步；已经开着就跳过）
+        RunSnapshot curb = before;
+        if (curb.Screen is not ("pause" or "game_over"))
+        {
+            _input.PressKey("Escape");
+            curb = WaitFor(before, s => s.Screen is "pause" or "modal" || s.Screen.StartsWith("menu"),
+                4000, out bool paused);
+            if (!paused)
+                return Unverified(lastAt ?? new ScreenPoint(), before, curb, "pause menu did not open after Escape");
+        }
+
+        // 2) 放弃本局 → 确认弹窗
+        if (curb.Screen == "pause")
+        {
+            ActionOutcome giveUp = PauseAction("give_up");
+            if (!giveUp.Ok)
+                return giveUp with { ScreenBefore = before.Screen };
+            lastAt = giveUp.ClickedAt;
+            curb = giveUp.SnapshotAfter ?? _run.ReadRun();
+        }
+
+        // 3) 确认弹窗 yes
+        if (curb.Screen == "modal")
+        {
+            ActionOutcome confirmed = ModalAction(true);
+            if (!confirmed.Ok)
+                return confirmed with { ScreenBefore = before.Screen };
+            lastAt = confirmed.ClickedAt;
+            curb = confirmed.SnapshotAfter ?? _run.ReadRun();
+        }
+
+        // 4) 局终屏 → 主菜单：等按钮真的 enable（不再用固定 sleep 赌淡入时长）
+        if (curb.Screen == "game_over")
+        {
+            RunSnapshot ready = WaitFor(curb,
+                s => s.Screen != "game_over" || s.GameOver is { MainMenuEnabled: true }, 8000, out bool enabled);
+            if (enabled && ready.Screen == "game_over" && ready.GameOver is { MainMenuEnabled: true })
+            {
+                ActionOutcome back = GameOverAction("main_menu");
+                if (!back.Ok)
+                    return back with { ScreenBefore = before.Screen };
+                lastAt = back.ClickedAt;
+                curb = back.SnapshotAfter ?? _run.ReadRun();
+            }
+            else if (ready.Screen == "game_over")
+            {
+                return new ActionOutcome
+                {
+                    Ok = false, Status = "not_ready", Reason = "game over main-menu button not enabled yet",
+                    RetryAfterMs = PollMs, ScreenBefore = before.Screen, ScreenAfter = ready.Screen,
+                };
+            }
+        }
+
+        RunSnapshot end = WaitFor(curb, s => s.Screen.StartsWith("menu", StringComparison.Ordinal), 15000, out bool atMenu);
+        return atMenu
+            ? Completed(lastAt ?? new ScreenPoint(), before, end, "at_main_menu")
+            : Unverified(lastAt ?? new ScreenPoint(), before, end, "did not reach main menu");
+    }
+
+    // ---- 主菜单 / 角色选择 ---------------------------------------------------
+
+    /// <summary>
+    /// menu:&lt;button&gt;：点主菜单族里的一颗语义按钮（continue/abandon/singleplayer/multiplayer/settings/
+    /// standard/daily/dread/blitz/custom/back/confirm/patch_notes_back/modal_yes/modal_no）。
+    /// </summary>
+    public ActionOutcome MenuAction(string buttonId)
+    {
+        RunSnapshot before = _run.ReadRun();
+        if (!before.Ok)
+            return Fail($"run read failed: {before.Error}");
+        if (before.Menu is null)
+            return Fail($"not on a main menu screen (screen={before.Screen})");
+
+        MenuButtonInfo? button = before.Menu.Buttons.FirstOrDefault(b => b.Id == buttonId);
+        if (button is null)
+            return Fail($"menu button '{buttonId}' is not available on layer '{before.Menu.Layer}'"
+                        + $" (have: {string.Join(",", before.Menu.Buttons.Select(b => b.Id))})", "stale_choice");
+        if (!button.Visible)
+            return Fail($"menu button '{buttonId}' is hidden in the current state", "not_ready");
+        if (!button.Enabled)
+            return Fail($"menu button '{buttonId}' is disabled", "not_ready");
+        if (button.Screen is null)
+            return Fail($"menu button '{buttonId}' has no clickable coordinate", "not_ready");
+
+        // 每颗按钮声明自己的预期转换（"变了任何一点"不算成功——那正是误点"每日挑战"却没被发现的原因）。
+        Transition expected = buttonId switch
+        {
+            "continue" => Expected.MenuLeft,
+            "abandon" => Expected.MenuModalOpened,
+            "singleplayer" => Expected.MenuLayerIs("singleplayer"),
+            "standard" => Expected.CharacterSelectOpened,
+            "back" => Expected.MenuBackFrom(before.Menu.Layer),
+            "patch_notes_back" => Expected.ScreenIs("menu"),
+            "modal_yes" or "modal_no" => Expected.MenuLayerTypeChanged,
+            "multiplayer" or "settings" or "daily" or "blitz" or "dread" or "custom" => Expected.MenuLayerTypeChanged,
+            _ => ThrowUnknownMenuButton(buttonId),
+        };
+
+        ScreenPoint at = button.Screen;
+        _input.Click(at.X, at.Y);
+
+        // continue 会载入存档（最长几秒），其余（子菜单切换/弹窗）很快。
+        int timeout = buttonId == "continue" ? 20000 : ChangeTimeoutMs;
+        RunSnapshot after = WaitFor(before, s => expected.Holds(before, s), timeout, out bool applied);
+        return applied
+            ? Completed(at, before, after, "clicked")
+            : Unverified(at, before, after, $"declared transition '{expected.Name}' not observed after click");
+    }
+
+    private static Transition ThrowUnknownMenuButton(string buttonId) =>
+        throw new ArgumentOutOfRangeException(nameof(buttonId), buttonId, "no declared transition for menu button");
+
+    /// <summary>char:&lt;index&gt;：选第 index 个角色。锁定角色也可点（游戏会禁用 Embark）。</summary>
+    public ActionOutcome SelectCharacter(int index)
+    {
+        RunSnapshot before = _run.ReadRun();
+        if (!before.Ok)
+            return Fail($"run read failed: {before.Error}");
+        if (before.Screen != "menu.character_select")
+            return Fail($"not on character select screen (screen={before.Screen})");
+
+        MenuCharacterInfo? character = before.Menu?.Characters.FirstOrDefault(c => c.Index == index);
+        if (character is null)
+            return Fail($"character {index} out of range (count={before.Menu?.Characters.Count ?? 0})");
+        if (character.Screen is null)
+            return Fail($"character {index} ({character.Id}) has no clickable coordinate");
+
+        ScreenPoint at = character.Screen;
+        _input.Click(at.X, at.Y);
+        return VerifyChange(before, at, character.Selected ? "deselected" : "selected",
+            Expected.CharacterSelectionChanged(index, character.Id));
+    }
+
+    /// <summary>char:confirm：点 Embark 开局（等离开主菜单族）。</summary>
+    public ActionOutcome ConfirmCharacter()
+    {
+        RunSnapshot before = _run.ReadRun();
+        if (!before.Ok)
+            return Fail($"run read failed: {before.Error}");
+        if (before.Screen != "menu.character_select")
+            return Fail($"not on character select screen (screen={before.Screen})");
+
+        MenuButtonInfo? embark = before.Menu?.Buttons.FirstOrDefault(b => b.Id == "confirm");
+        if (embark is null || embark.Screen is null)
+            return Fail("embark button coordinate unavailable", "not_ready");
+        if (!before.Menu!.CanConfirm)
+            return Fail($"embark is disabled (selected={before.Menu.SelectedCharacter ?? "none"})", "not_ready");
+
+        ScreenPoint at = embark.Screen;
+        _input.Click(at.X, at.Y);
+
+        RunSnapshot after = WaitFor(before, s => Expected.RunStarted.Holds(before, s), 20000, out bool started);
+        return started
+            ? Completed(at, before, after, "started")
+            : Unverified(at, before, after, $"declared transition '{Expected.RunStarted.Name}' not observed");
     }
 
     // ---- 药水 ---------------------------------------------------------------
@@ -594,17 +809,20 @@ public sealed class ScreenActions
             ClickedAt = at,
             ScreenBefore = before.Screen,
             ScreenAfter = after.Ok ? after.Screen : null,
+            SnapshotAfter = after,
         };
 
     private ActionOutcome Unverified(ScreenPoint at, RunSnapshot before, RunSnapshot after, string reason)
         => new()
         {
             Ok = false,
-            Status = "unverified",
+            Status = "applied_but_unverified",
             ClickedAt = at,
             ScreenBefore = before.Screen,
             ScreenAfter = after.Ok ? after.Screen : null,
             Reason = reason,
+            RetryAfterMs = PollMs,
+            SnapshotAfter = after,
         };
 
     private static bool PotionGone(RunSnapshot s, int countBefore)
@@ -634,19 +852,25 @@ public sealed class ScreenActions
         return discard ? info?.PopupDiscardScreen : info?.PopupUseScreen;
     }
 
-    // ---- 轮询与摘要 ---------------------------------------------------------
+    // ---- 轮询与验证 ---------------------------------------------------------
 
-    private ActionOutcome VerifyChange(RunSnapshot before, ScreenPoint at, string status)
+    /// <summary>
+    /// 点击后的验证：必须观测到该动作**声明**的转换（<paramref name="expected"/>）才算成功。
+    /// 不再用"任何差异都算成功"的通用指纹——那会把点错按钮误判为成功。
+    /// </summary>
+    private ActionOutcome VerifyChange(RunSnapshot before, ScreenPoint at, string status, Transition expected)
     {
-        RunSnapshot after = WaitFor(before, s => HasChanged(before, s), ChangeTimeoutMs, out bool changed);
+        RunSnapshot after = WaitFor(before, s => expected.Holds(before, s), ChangeTimeoutMs, out bool applied);
         return new ActionOutcome
         {
-            Ok = changed,
-            Status = changed ? status : "unverified",
+            Ok = applied,
+            Status = applied ? status : "applied_but_unverified",
             ClickedAt = at,
             ScreenBefore = before.Screen,
             ScreenAfter = after.Ok ? after.Screen : null,
-            Reason = changed ? null : "state did not change after click",
+            Reason = applied ? null : $"declared transition '{expected.Name}' not observed after click",
+            RetryAfterMs = applied ? null : PollMs,
+            SnapshotAfter = after,
         };
     }
 
@@ -671,30 +895,6 @@ public sealed class ScreenActions
         return last;
     }
 
-    /// <summary>可观测差异：屏幕变化，或该屏负载/玩家数值摘要变化（不含坐标）。</summary>
-    private static bool HasChanged(RunSnapshot before, RunSnapshot after)
-        => before.Screen != after.Screen || Fingerprint(before) != Fingerprint(after);
-
-    private static string Fingerprint(RunSnapshot s)
-    {
-        var parts = new List<string>();
-        if (s.Event is { } e)
-            parts.Add($"ev:{e.IsFinished}:{string.Join(",", e.Options.Select(o => $"{o.Index}={o.TextKey}/{o.Chosen}"))}");
-        if (s.Shop is { } sh)
-            parts.Add($"shop:{sh.IsOpen}:{string.Join(",", sh.Entries.Select(x => $"{x.Index}={x.Stocked}/{x.Cost}"))}");
-        if (s.Rest is { } r)
-            parts.Add($"rest:{string.Join(",", r.Options.Select(o => $"{o.Index}={o.OptionId}"))}");
-        if (s.Treasure is { } t)
-            parts.Add($"tre:{t.RelicCollectionOpen}/{t.ProceedState}:{string.Join(",", t.Relics.Select(x => x.Id))}");
-        if (s.CardSelect is { } cs)
-            parts.Add($"cs:{cs.SelectedCount}/{string.Join(",", cs.Cards.Where(c => c.Selected).Select(c => c.Index))}");
-        if (s.CardSelect is { Bundles.Count: > 0 } bsx)
-            parts.Add($"bs:{bsx.PreviewActive}/{string.Join("|", bsx.Bundles.Select(b => string.Join("+", b.CardIds)))}");
-        if (s.Player is { } p)
-            parts.Add($"p:{p.Gold}/{p.DeckCount}/{p.Hp}");
-        return string.Join("|", parts);
-    }
-
     private static ActionOutcome Unverified(ScreenPoint at, string screen, RunSnapshot last, string reason) => new()
     {
         Ok = false,
@@ -705,5 +905,5 @@ public sealed class ScreenActions
         Reason = reason,
     };
 
-    private static ActionOutcome Fail(string reason) => ActionOutcome.Fail(reason);
+    private static ActionOutcome Fail(string reason, string status = "failed") => ActionOutcome.Fail(reason, status);
 }

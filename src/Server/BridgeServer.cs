@@ -485,7 +485,13 @@ public sealed class BridgeServer : IDisposable
                     var args = ParseBody(request.Body);
                     string id = GetString(args, "id") ?? throw new ArgumentException("缺少 id");
                     string? target = GetString(args, "target");
-                    return (200, _decisions.Act(id, target));
+                    // 可选：调用方带上 observe 里的 stateVersion，世界变了就直接 stale_choice。
+                    long? version = args.TryGetValue("version", out JsonElement rawVersion)
+                                    && rawVersion.ValueKind == JsonValueKind.Number
+                                    && rawVersion.TryGetInt64(out long parsed)
+                        ? parsed
+                        : null;
+                    return (200, _decisions.Act(id, target, version));
                 }
 
                 case "/api/action/pick-reward":

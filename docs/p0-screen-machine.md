@@ -585,7 +585,7 @@ modal, remote_player, overlay_other, unknown
 | # | 事项 | 静态依据 | 验证方法（只读快照） |
 |---|---|---|---|
 | V1 | Feedback/InspectCard/InspectRelic 屏的原生 Visible 读法（是否需纳入 screen） | ActiveScreenContext.cs L43/51/55；Visible 无托管字段（state-map §0.7） | 打开查看卡屏时对比 NativePtr 原生 visible；确认粗粒度判别可忽略 |
-| V2 | `Stack<NSubmenu>` BCL 布局 `_array`/`_size`（栈顶=_array[_size-1]） | NSubmenuStack.cs L84；.NET 9 标准布局推断 | 主菜单打开设置/单人子菜单，读 _submenus 验证 |
+| V2 | `Stack<NSubmenu>` BCL 布局 `_array`/`_size`（栈顶=_array[_size-1]） | NSubmenuStack.cs L84；.NET 9 标准布局推断 | ✅ **已实测**（2026-11-28）：`_array`/`_size` 在 **Stack 对象**上，不在 `NSubmenuStack` 上（先读 `<SubmenuStack>k__BackingField` → `_submenus` 再读 `_size`/`_array[_size-1]`）。主菜单→单人子菜单→角色选择屏栈顶类型分别为 NMainMenu 空栈 / NSingleplayerSubmenu / NCharacterSelectScreen，与原生树一致 |
 | V3 | **state-map §1 "NGame.Instance 主菜单置 null" 纠错复核** | NGame.cs L541/L974（仅测试 Reset 置 null） | 主菜单快照：Instance 应非 null、root=NMainMenu、State=null；确认 lead 此前观察是否把 NRun.Instance 误记 |
 | V4 | 旅行途中 `_currentRooms` 空栈窗口时长与 IsChangingRooms 覆盖性 | RunState.cs L185-186；RunManager.cs L958-1021 | 地图选点瞬间连续快照，捕获空栈/mismatch |
 | V5 | combat_post 窗口实际时长（死亡动画 0.5~2+s） | NCombatUi.cs L390-418 | 战斗最后一击后高频快照，测 IsInProgress=false → NRewardsScreen 出现间隔 |

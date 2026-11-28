@@ -206,9 +206,15 @@ GameBridge pick-card-reward <i>  # POST /api/action/pick-card-reward
   "rewards": null,
   "cardReward": null,
   "combat": null,                                   // screen=combat/combat_post/event_combat 时同 /api/state
+  "menu": null,                                     // screen=menu* 时给出（层/按钮/角色，见 §22）
   "end": { "hasRunEnded": false, "isAbandoned": false, "winTime": 0, "win": null }
 }
 ```
+
+主菜单族（`rootType:"NMainMenu"`）的 `screen` 取值：`menu`（主菜单本体）/
+`menu.submenu`（子菜单，`screenDetail` 给栈顶类型）/`menu.character_select`（角色选择）/
+`menu.patch_notes`（补丁说明覆盖）/`menu.modal`（确认弹窗覆盖），负载见 §22。
+`menu.unknown` 表示子菜单栈读不到（此时**不会**假装在主菜单本体，不给任何按钮）。
 
 奖励屏（`screen:"rewards"`）负载：
 
@@ -268,6 +274,7 @@ GameBridge pick-card-reward <i>  # POST /api/action/pick-card-reward
 {
   "ok": true,
   "phase": "reward_choice",   // 见下表
+  "interactive": true,        // ★ 现在能不能操作（唯一判据，见下）
   "waiting": false,           // true = 动画/过渡/不是我的回合，唯一正确反应是等 retryAfterMs 再读
   "waitingReason": null,
   "retryAfterMs": null,
@@ -284,9 +291,22 @@ GameBridge pick-card-reward <i>  # POST /api/action/pick-card-reward
               "relics": [ { "id": "BURNING_BLOOD", "stack": 1 } ], "potions": [],
               "deckCount": 11, "deck": [ { "id": "STRIKE_IRONCLAD", "upgraded": false } ] },
   "run": { "seed": "642NHMBPKMXT", "actIndex": 0, "actFloor": 2, "netMode": "singleplayer" },
+  "stateVersion": -3831471501453552756,  // ★ act 时带回它：世界变了就直接 stale_choice（§9.4）
   "screen": "rewards"         // 调试用，决策层忽略
 }
 ```
+
+**`interactive` 契约（L1）**：这是"此刻能不能操作"的**唯一判据**，调用方不需要自己推断动画、抽牌、敌回合。
+
+- `true`：`options` / `also` 里的动作可立即执行，执行后能看到可观测变化。
+- `false`：游戏处于过渡态，**任何动作都不要发**，等 `retryAfterMs` 后重读。
+- 判定规则：`ok && !waiting && supported && (options 或 also 里至少一个 enabled)`。
+- fail-closed：判据读不到时（如主菜单层未知）一律 `interactive=false` 且不给选项，**绝不用默认值假装正常**。
+- 特例：战斗内的判据是游戏自己的回合状态机 `combat.phase`（`PlayerTurnPhase`），只有 `phase=3`(Play) 才 `interactive=true`；
+  `1`=Start（抽牌中）、`2`=AutoPrePlay、`4`=AutoPostPlay、`5`=End 一律 false，`waitingReason` 对应 `turn_start` / `auto_pre_play` 等。
+- 实测（v0.114.0 单场小怪）：新回合 `phase=1` 时手牌**可能已经 5 张**，所以不要用「手牌非空」当就绪条件；
+  `phase=1→3` 过渡约 1.4s，敌人回合约 4.8s。
+- 旧版本 `endturn` 只等轮次递增就返回 `ended`，调用方拿到 ok=true 时其实还不能操作，这是「连续空过回合」的根因。
 
 | phase | 含义 | 选项 id 形态 | 状态 |
 |---|---|---|---|
@@ -301,7 +321,9 @@ GameBridge pick-card-reward <i>  # POST /api/action/pick-card-reward
 | `treasure` | 宝箱/遗物选择 | `treasure:open` / `treasure:relic:<i>`、`also: treasure:skip｜proceed` | ✅ P3 |
 | `relic_choice` | 独立三选一遗物 | `relic:<i>`、`also: relic:skip` | ✅ P4 |
 | `game_over` | 局终（结局看 `run.end.win`） | `game_over:continue|view_run|main_menu` | ✅ P4 |
-| `menu` / `unknown` | 主菜单/异常 | 无 | 仅识别 |
+| `menu` | 主菜单族（主菜单/子菜单/补丁说明/确认弹窗），层看 `menu.layer` | `menu:<button>` | ✅ P5 |
+| `character_select` | 角色选择屏（开局前的角色/难度） | `char:<index>`、`also: char:confirm｜char:back` | ✅ P5 |
+| `unknown` | 异常 | 无 | 仅识别 |
 
 `waiting` 优先级最高（`flags.transition` 为真时任何屏幕结论都不可信）。
 
@@ -329,18 +351,56 @@ POST /api/act {"id":"play":<cardUid>, "target":"enemy:<uid>"}   // target 省略
 POST /api/act {"id":"endturn"}
 ```
 
-执行层负责：校验相位/选项仍然有效 → 定位（必要时滚动）→ 点击 → 重读验证 → 返回结果。
-响应：`{ ok, error, status, reason, screenBefore, screenAfter, clickedAt, rewardsAfter }`；
-`status`: `selected | skipped | played | rejected | unverified | skipped(费用不足等)`；失败带 `error` 说明原因，不盲点。
+执行层负责：校验相位/选项仍然有效 → 定位（必要时滚动）→ 点击 → **验证该动作声明的转换** → 返回结果。
+响应：`{ ok, error, status, reason, screenBefore, screenAfter, clickedAt, rewardsAfter, retryAfterMs, state }`。
+
+### 9.1 status 语义（循环只需处理三种反应）
+
+| status | 含义 | 是否发过输入 | 循环应该做什么 |
+|---|---|---|---|
+| `applied`（具体值如 `selected` / `played` / `clicked`） | 点击生效，且**声明的转换**被观测到 | 是 | 用响应里的 `state` 继续 |
+| `applied_but_unverified` | 输入已发出，但超时没观测到声明转换 | 是 | **重读**，绝不盲目重点 |
+| `not_ready` | 游戏过渡中 / 按钮未启用 / 动画未完成 | 否 | `wait(retryAfterMs)` 后重读，选择仍有效 |
+| `stale_choice` | id 指向的实体消失，或世界已变（version 落后） | 否 | 丢弃该选择，重读后重选 |
+| `failed` | 真错误（id 非法 / 参数错 / 附加断开） | 否 | 报错或重读 |
+
+### 9.2 声明的转换（不再用"任何变化都算成功"）
+
+每个动作都声明一个可观测的 postcondition（`src/Actions/ExpectedTransitions.cs`），点完只认它：
+
+- `menu:singleplayer` → `menu.layer == singleplayer`（**不是**"菜单有任何变化"——那会把误点"每日挑战"判成成功）
+- `menu:standard` → `screen == menu.character_select`
+- `endturn` → `turn+1 且 phase==3`
+- `play:<uid>` → uid 离开手牌 / 能量下降 / 敌人掉血 / 离开战斗
+- `game_over:main_menu` → 真的回到 `menu*`
+- 奖励/商店/休息/宝箱/选卡/地图同理，见文件内表
+
+### 9.3 就绪与阻塞（不发输入就不算失败）
+
+- 终局屏按钮在淡入动画期间是 `Disable()` 的：payload 带 `continueEnabled/viewRunEnabled/mainMenuEnabled`，
+  未启用时 `act` 直接 `not_ready`，`observe` 也不把这些按钮列进选项。
+- 主菜单层的默认值是 `unknown`（fail-closed）：读不到子菜单栈就**不给任何按钮**，绝不退化成"看起来在主菜单"。
+- 可见性现状：Godot `Control.Visible` 在原生侧，托管字段读不到（`_isEnabled` 能读）。
+  因此可见性一律用**游戏自己的逻辑**判定（如主菜单 `continue/abandon/singleplayer` 由 `HasRunSave` 决定、
+  `dread` 与 `enabled` 同源），判不出来就不给该选项——**不靠猜**。原生 visible 位尚未标定，未标定前不做任何推断。
+
+### 9.4 stateVersion（防"拿着旧选择乱点"）
+
+`/api/observe` 返回单调 `stateVersion`（屏幕/房间/轮次/奖励集/菜单层/选中角色… 的摘要）。
+`act` 可带上它：`{"id":"...","version":<stateVersion>}`，版本不符直接 `stale_choice` 并附最新 `state`，不点空一次。
+`act` 成功/未验证/过期时都会把最新决策视图放在 `state` 里，循环可以直接用它做下一轮，不必额外读。
 
 校验点（防调用方拿过期 id 乱点）：
-- `reward:<type>:<index>` 会核对当前项的类型与 `clickable`，不匹配直接 `rejected`；
+- `reward:<type>:<index>` 会核对当前项的类型与 `clickable`，不匹配直接 `stale_choice`；
 - `play:<uid>` 会核对 uid 仍在手牌、目标敌人仍存活；
-- 相位不符（如奖励屏发 `card:0`）直接 `rejected`，不猜。
+- 相位不符（如奖励屏发 `card:0`）直接 `stale_choice`，不猜。
 
 **回合纪律**：`play:*` / `endturn` 只在 `playerTurn=true` 时发输入；`endturn` 以
-“回到玩家回合且 `RoundNumber` 前进”为成功标准（不是 `PlayerTurn` 翻转），
+“轮次 `RoundNumber` 前进 **且进入 `Play` 阶段（`phase=3`）**”为成功标准（不是 `PlayerTurn` 翻转），
 非玩家回合直接 `skipped` 并给原因，绝不会把握手当自己回合。
+判据用游戏自己的 `PlayerTurnPhase` 状态机，不猜动画时长、也不看手牌张数（实测 `phase=1` 时手牌可能已满）。
+超时（默认 10s，实测一场小怪约 6.2s）返回 `failed`，reason 区分“轮次没前进”与“没等到 Play 阶段”。
+调用方也可先用 `/api/observe` 的 `interactive` 判据确认可操作再发动作。
 
 ---
 
@@ -648,16 +708,19 @@ POST /api/act {"id":"endturn"}
 
 | 字段 | 语义 |
 | --- | --- |
-| `ok` | 动作被接受**且**重读验证通过 |
-| `error` | 拒绝原因（`ok=false` 且 `status=rejected`）；阶段不符/索引越界/无坐标/按钮不可用等 |
-| `status` | `selected / bought / skipped / played / ended / used / discarded / confirmed / preview / bundle_selected / discarded ...`；`rejected`（没发输入）；`unverified`（发了输入但没观测到预期变化） |
-| `reason` | `unverified` 时的诊断说明 |
+| `ok` | 动作被接受**且**声明的转换被观测到 |
+| `error` | 拒绝原因（`ok=false` 且没发输入时）：阶段不符 / 索引越界 / 无坐标 / 按钮未启用 |
+| `status` | 见 §9.1：`applied`（具体值） / `applied_but_unverified` / `not_ready` / `stale_choice` / `failed` |
+| `reason` | `applied_but_unverified` / `not_ready` / `stale_choice` 的诊断说明（含声明转换名） |
+| `retryAfterMs` | `not_ready` / `applied_but_unverified` 时的建议重读间隔 |
+| `state` | 动作后的决策视图（= `/api/observe` 的结构），循环可直接用作下一轮 |
 | `clickedAt` | 实际点击的客户区坐标（排查用） |
-| `screenBefore/After` | 点击前后 `screen`（跨屏动作的验证依据） |
+| `screenBefore/After` | 点击前后 `screen` |
 | `rewardsAfter` | 奖励屏动作后的奖励摘要（仅部分动作） |
 
-**执行模型**：每个动作 = 读快照 → 校验（相位/选项/坐标）→ 点击 → 轮询重读（`ChangeTimeoutMs`）→
-判定成功（状态可观测变化）或 `unverified`。**绝不盲点、不重试**；调用方拿 `unverified` 应重读 `observe` 再决定。
+**执行模型**：每个动作 = 读快照 → 校验（相位/选项/坐标/**enabled**）→ 点击 → 轮询重读直到
+**该动作声明的转换**成立 → 返回 `applied`；超时 = `applied_but_unverified`（已发输入，别重点）。
+**绝不盲点、不重试、不用 sleep 赌动画时长**。
 
 **常见拒绝文案**（按屏）：
 
@@ -673,3 +736,72 @@ POST /api/act {"id":"endturn"}
 **坐标与输入**：坐标一律为**窗口客户区**像素（虚拟 1920×1080 按客户区比例换算）；
 `InputSender` 走 Win32 `SendInput`，**要求游戏在前台**（自动 `SetForegroundWindow`，失败即拒绝）；
 滚轮向下 = `mouseData` 负值（Win32 约定）。游戏窗口尺寸/缩放变化后无需改代码（每次重读原生矩形）。
+
+---
+
+## 22. 主菜单与角色选择（P5 已落地）
+
+`/api/run` 在根场景为 `NMainMenu` 时给出 `menu` 负载，`/api/observe` 对应 `phase="menu" | "character_select"`。
+调用方只看语义 id，不需要知道按钮在屏幕哪里、也不需要用名字找节点。
+
+```jsonc
+// GET /api/observe —— 主菜单
+{
+  "phase": "menu",
+  "interactive": true,
+  "options": [
+    { "id": "menu:continue",     "kind": "menu", "label": "continue",     "enabled": true },  // 有存档时
+    { "id": "menu:abandon",      "kind": "menu", "label": "abandon",      "enabled": true },
+    { "id": "menu:singleplayer", "kind": "menu", "label": "singleplayer", "enabled": true },  // 无存档时（与上两颗互斥）
+    { "id": "menu:multiplayer",  "kind": "menu", "label": "multiplayer",  "enabled": true },
+    { "id": "menu:settings",     "kind": "menu", "label": "settings",     "enabled": true }
+  ],
+  "menu": { "layer": "main", "hasSavedRun": true, "selectedCharacter": null, "canConfirm": false, "ascension": 0 },
+  "screen": "menu"
+}
+```
+
+```jsonc
+// GET /api/observe —— 角色选择屏（menu:singleplayer → menu:standard 之后）
+{
+  "phase": "character_select",
+  "interactive": true,
+  "options": [
+    { "id": "char:0", "kind": "character", "label": "IRONCLAD",
+      "enabled": true, "data": { "id": "IRONCLAD", "locked": false, "selected": true, "random": false } },
+    { "id": "char:5", "kind": "character", "label": "FOOL",
+      "enabled": true, "data": { "id": "FOOL", "locked": true,  "selected": false, "random": false } },
+    { "id": "char:6", "kind": "character", "label": "RANDOM",
+      "enabled": true, "data": { "id": "", "locked": false, "selected": false, "random": true } }
+  ],
+  "also": [ { "id": "char:confirm", "kind": "confirm", "label": "embark", "enabled": true },
+            { "id": "char:back",    "kind": "back",    "label": "back" } ],
+  "menu": { "layer": "character_select", "hasSavedRun": false,
+            "selectedCharacter": "IRONCLAD", "canConfirm": true, "ascension": 0 },
+  "screen": "menu.character_select"
+}
+```
+
+**层（`menu.layer`）与可用按钮**
+
+| layer | 触发 | 按钮 id（`menu:<id>`） |
+|---|---|---|
+| `main` | 子菜单栈为空 | `continue` / `abandon`（存在存档）、`singleplayer`（无存档）、`multiplayer`、`settings` |
+| `singleplayer` | 栈顶 `NSingleplayerSubmenu` | `standard` / `daily` / `dread` / `blitz` / `custom`、`back` |
+| `character_select` | 栈顶 `NCharacterSelectScreen` | 角色走 `char:<i>`；`char:confirm`（Embark）、`char:back` |
+| `patch_notes` | `NMainMenu.<PatchNotesScreen>.IsOpen` | `menu:patch_notes_back` |
+| `modal` | `NModalContainer.<OpenModal>` 非空 | `menu:modal_yes` / `menu:modal_no`（通用确认弹窗，如放弃存档） |
+| `other` | 其它子菜单（设置/多人/图鉴/时间线…） | 仅 `back` |
+
+- 开局最短路径：`menu:singleplayer` → `menu:standard` → `char:<i>` → `char:confirm`。
+- `menu:abandon` 会弹出确认弹窗 → `menu:modal_yes` 真正放弃（`modal_no` 取消）。这是破坏性操作，由调用方决定。
+- `menu:continue` 载入存档，成功后 `screen` 离开 `menu*`（验证超时 15s）。
+- 按钮可见性不是猜的：`continue/abandon/singleplayer` 按 `NMainMenu._readRunSaveResult != null`（= `SaveManager.HasRunSave`）互斥切换，
+  这是游戏 `RefreshButtons` 自己用的判据；`dread` 的可见性与启用同源。
+  `timeline` / `compendium` 的可见性由 Epoch 解锁进度决定，且与开局无关，**故意不暴露**。
+- 角色按钮顺序 = `NCharacterSelectScreen._charButtonContainer` 子节点顺序（= `ModelDb.AllCharacters` 顺序 + 末尾随机按钮），
+  角色 id / 锁定 / 选中 / 随机都从 `NCharacterSelectButton` 托管字段读，不靠顺序硬编码。
+- 子菜单开合有滑入动画：动作成功后执行层固定等 250ms 再返回，调用方拿到的下一个 `observe` 是稳定态。
+
+**拒绝文案**：`not on a main menu screen (screen=...)`、`menu button 'X' is not available on layer 'Y'`、
+`menu button 'X' is hidden/disabled`、`not on character select screen`、`embark is disabled (selected=none)`。

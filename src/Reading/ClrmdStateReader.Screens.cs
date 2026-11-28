@@ -424,11 +424,18 @@ public sealed partial class ClrmdStateReader
         if (screen == 0)
             return null;
         ClrReadHelper h = _helper!;
+        ulong continueButton = h.ReadAddr(screen, "_continueButton");
+        ulong viewRunButton = h.ReadAddr(screen, "_viewRunButton");
+        ulong mainMenuButton = h.ReadAddr(screen, "_mainMenuButton");
         return new GameOverPayload
         {
-            ContinueScreen = TryNativeCenter(h.ReadAddr(screen, "_continueButton")),
-            ViewRunScreen = TryNativeCenter(h.ReadAddr(screen, "_viewRunButton")),
-            MainMenuScreen = TryNativeCenter(h.ReadAddr(screen, "_mainMenuButton")),
+            ContinueScreen = TryNativeCenter(continueButton),
+            ViewRunScreen = TryNativeCenter(viewRunButton),
+            MainMenuScreen = TryNativeCenter(mainMenuButton),
+            // 终局屏的按钮是 Disable() 起步、动画结束才 Enable()（NGameOverScreen.cs L474 / L644）。
+            ContinueEnabled = continueButton != 0 && h.ReadBool(continueButton, "_isEnabled"),
+            ViewRunEnabled = viewRunButton != 0 && h.ReadBool(viewRunButton, "_isEnabled"),
+            MainMenuEnabled = mainMenuButton != 0 && h.ReadBool(mainMenuButton, "_isEnabled"),
         };
     }
 

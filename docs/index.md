@@ -1,0 +1,191 @@
+# 项目导读（给自己看）：文档索引 · 待办 · 注意事项
+
+> 这份是**给人看的**索引，不是给 agent 的开发指南（那份是仓库根 `agent.md`）。
+> 目的：你隔几天回来，看一眼就知道该翻哪个文档、还有什么没做完、哪些坑别再踩。
+> 维护规则：任务状态变化时改这里；技术细节一律不抄，只给指针。
+
+---
+
+## 1. 这是什么
+
+给《Slay the Spire 2》（v0.114.0，Godot 4.5.1 Mono，.NET 9）做的**外置自动对局桥**。
+
+- **路线**：ClrMD 只读附加活体进程读模型 + Godot 原生内存读坐标 + Win32 `SendInput` 注入。零游戏文件改动、不靠截图/OCR。
+- **产出**：局内全流程的"手和眼"——`/api/observe` 给语义化决策（phase + option id，无坐标），`/api/act` 执行（内部完成校验→点击→轮询验证）。
+- **不做的**：策略层；开局流程（主菜单/选人/进阶/种子）；PvP。
+- **代码位置**：`tools/GameBridge`（仓库根就是这个目录）。
+
+---
+
+## 2. 一分钟上手
+
+```powershell
+$env:DOTNET_CLI_HOME='D:\makemod\sthes2\.dotnet_home'
+$env:NUGET_PACKAGES='D:\makemod\sthes2\.nuget\packages'
+$env:GAMEBRIDGE_LOG='D:\makemod\sthes2\tools\GameBridge\gamebridge.log'   # 可选
+
+# 构建
+dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
+# 断言（147 条，不碰游戏）
+dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
+
+# 单次 CLI（必须用 dotnet exec，别用 apphost exe）
+$dll = 'D:\makemod\sthes2\tools\GameBridge\bin\Release\net10.0-windows\GameBridge.dll'
+dotnet exec $dll status      # 窗口 / pid / 是否前台
+dotnet exec $dll observe     # 当前 phase + 可执行 id
+dotnet exec $dll act "map:2,8"
+dotnet exec $dll run         # 全量快照（执行层/调试视图）
+```
+
+决策循环只有三步：**读 `observe` → 挑一个 option id → `act`**。`act` 返回 `status=unverified` 时**重读 observe，不要重试同一个 id**。
+
+---
+
+## 3. 文档索引
+
+### 先读这三份（80% 的问题在这里）
+
+| 文档 | 大小 | 什么时候翻 |
+| --- | --- | --- |
+| `bridge-state-api.md` | 37 KB | 要调接口 / 加字段 / 看拒绝文案。**契约主文档**，§0 是速查表 |
+| `handoff-fullrun-api.md` | 18 KB | 看阶段进度、任务 T1–T14、优化项 OPT-1~5、工程约定与坑（§4） |
+| `agent.md`（仓库根） | 11 KB | 要改代码：分层架构、代码地图、**新增一屏的 8 步流程**、10 条已知坑、测试写法 |
+
+### 勘察类（写代码前查字段/判别逻辑，别猜）
+
+| 文档 | 大小 | 内容 |
+| --- | --- | --- |
+| `p0-screen-machine.md` | 64 KB | 屏幕状态机判别决策树（哪个屏优先、怎么判） |
+| `p0-room-graphs.md` | 68 KB | 各屏托管对象图与字段路径（IL 核实） |
+| `p0-node-tree.md` | 20 KB | Godot 原生节点树、同名兄弟改名规律、通用节点定位 |
+| `p0-coop-loc.md` | 59 KB | co-op 语义矩阵 + **本地化 PCK v3 解包配方（§B）**——做 T13 前必读 |
+| `state-map.md` | 51 KB | 对象图地图；§0 读取约定、§9 可直接抄的字段路径、§8 卡牌变化机制 |
+| `native-coords.md` | 9.5 KB | Godot 4.5.1 原生偏移表 + 十字标记验证证据（换版本就作废） |
+
+### 实现报告 / 参考数据（想知道"当初怎么做的"再翻）
+
+| 文档 | 内容 |
+| --- | --- |
+| `state-reader.md` | ClrmdStateReader 附加/重读策略的实现报告 |
+| `clrmd-poc.md` | ClrMD 只读附加可行性验证（DAC 自动解析等） |
+| `batch-play.md` | 批量顺序出牌 `play-sequence` 的交付记录 |
+| `card-catalog.md` | 726 张卡属性目录的生成方法与自检 |
+| `state-sample.json` | 一份实测快照样例（对照字段很方便） |
+| `types-0.114*.txt` | 反编译类型清单（s = 全量 234 KB，查类型/字段用，别整篇读） |
+
+### 仓库外的东西（不在 git 里，别删）
+
+| 路径 | 用途 |
+| --- | --- |
+| `tools/SeqTest/` | 147 条断言（假读器 + 真 HTTP 路径） |
+| `tools/NativeProbe/` | 原生节点树勘察探针 |
+| `tools/CardCatalogCheck/` | 卡目录编译自检 |
+| `sthes2/docs/full-decomp/`、`docs/dc/` | 反编译参考（3899 文件；根目录 `decomp/` 是过期 0.113.1，别用） |
+
+---
+
+## 4. 当前状态（2026-11-28）
+
+- 能力：战斗、地图、奖励、选卡（网格 + 整组）、事件（ancient/default）、商店、休息、宝箱、药水（含瞄准）——**读 + 语义动作都已活体验证**。
+- 只有代码没活体验证：`relic_select`（遗物三选一）、`game_over`（局终）——没遇到真屏。
+- 只识别不输出内容：`deck_view` / `card_pile` / `simple_cards_view` / 主菜单。
+- 测试：**147 断言全绿**；构建 0 错误（3 条既有可空性警告）。
+- 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
+- Git：`main` 与 `origin/main` 同步，HEAD = `5857350`（源码归入 `src/` 并停止跟踪构建产物）。
+
+---
+
+## 5. 待办事项
+
+### 5.1 优先做（按建议顺序）
+
+| 编号 | 任务 | 说明 |
+| --- | --- | --- |
+| T11 | 牌堆内容活体验证 | `/api/piles` 已实现，等下一场战斗核对逐张内容 |
+| T5 | 只读视图补全 | `deck_view` / `card_pile` / `simple_cards_view` 输出牌列表 + 关闭动作 |
+| T13 | 本地化文本（工作量最大） | PCK v3 解包 → 缓存 eng/zhs → 给卡/遗物/药水/能力/事件选项补 `title/description`；SmartFormat 占位符先做变量替换子集 |
+| T14 | 多人局玩家列表 | `run.players[]`：netId/角色/hp/金币/遗物数/药水数/牌组数；战斗内补其他玩家 creature |
+| T1 | P5 全流程冒烟 | 从奖励屏一口气打到下一场战斗，验证跨屏状态机不丢 |
+| T2 | `relic_select` 活体验证 | 遇三选一：`observe` 列 `relic:<i>` → `act relic:0` → 屏关、遗物入账 |
+| T6 | `accept-rewards` 一键收奖励（OPT-3） | 自动挑金/卡/遗物，是 P5 提速关键 |
+
+### 5.2 需要你点头才能做
+
+| 编号 | 任务 | 为什么要你同意 |
+| --- | --- | --- |
+| T3 | `game_over` 活体验证 | 要主动结束一整局（当前测试局的进度会没） |
+| T4 | 指向药水端到端复验 | 需要打到一场有指向药水的战斗，可能要消耗药水/生命 |
+
+### 5.3 收尾/非功能
+
+| 编号 | 任务 | 说明 |
+| --- | --- | --- |
+| T7 | 稳定性回归 | 游戏重启/进程重连、多敌战斗、长时间轮询、不同角色/Act |
+| T8 | 性能 | 事件 custom 布局全堆扫描、休息屏可点性枚举 |
+| T9 | 文档同步纪律 | 每加一屏：`bridge-state-api.md` + `README.md` + `handoff-fullrun-api.md` + `agent.md` |
+
+### 5.4 优化项（可延后）
+
+- OPT-1 批量领奖 `pick-rewards {"indices":[0,1]}`（共享 1 次快照连点）
+- OPT-2 卡奖励合并（开卡屏 + 选第 N 张一个动作）
+- OPT-3 同 T6
+- OPT-4 请求流水日志（已随 `BridgeLog` 落地，可继续补断点记录）
+- OPT-5 后台输入通道（PostMessage 直投，需先验证 Godot 是否吃合成消息）
+
+---
+
+## 6. 注意事项
+
+### 6.1 红线（做之前先问）
+
+- 游戏目录 `D:\Steam\steamapps\common\Slay the Spire 2\` **只读**：不动文件、不启动/重启游戏。
+- 破坏性操作：当前测试局有"随便造"授权，但**结束一局**、**替你选奖励**这类要单独确认。
+- **别走内置 MOD 路线**（已被否），也别引入截图/OCR 做识别——数据一律从内存读。
+- 仓库根是 `tools/GameBridge`，不是 `sthes2/`；远程是 `wen2021/StS2GameBridge`。
+
+### 6.2 开发纪律
+
+1. 改任何 payload 字段 → 立刻同步 `docs/bridge-state-api.md` + `README.md` + 断言，否则调用方和文档一起烂。
+2. 每次改动后必须跑：构建 + `SeqTest` 147 断言，全绿才算完成。
+3. 单测覆盖不到 UI/坐标，**涉及坐标的改动必须活体验证**（`observe` → `act` → `run` → 看日志 `[input]` 的真实点击坐标）。
+4. 新增一屏严格按 `agent.md §7` 的八步走，别自创流程。
+5. 先重读、不预测：每个动作前后都以真实快照为准，成功标准是"观测到状态变化"，不是"点了就当成功"。
+
+### 6.3 环境坑
+
+- **沙箱**：`D:\makemod` 下的构建/运行默认被拦，需要 `dangerouslyDisableSandbox=true`；改文件只能用编辑工具。
+- **每个新 pwsh 会话都要重设** `DOTNET_CLI_HOME` 与 `NUGET_PACKAGES`。
+- **apphost Low IL**：直接跑 `bin\...\GameBridge.exe` 会 `OpenProcess` 报 err 5，一律 `dotnet exec <dll>`。
+- **前台要求**：`SendInput` 需要游戏窗口在前台，`EnsureForeground` 失败会拒绝而不是盲点；自动化前手动把游戏切前台。
+- **日志**：默认写 dll 同目录 `gamebridge.log`，用 `GAMEBRIDGE_LOG` 指到可写目录；前缀 `[cli]/[http]/[act]/[seq]/[input]`。
+
+### 6.4 最容易踩的技术坑（详情见 `agent.md §9`）
+
+1. 滚轮向下 = **负** `mouseData`（写反就是"滚不动"）。
+2. `endturn` 的成功标准是"回到玩家回合 **且** `RoundNumber` 前进"，只看 `PlayerTurn` 翻转会误判、跳过回合。
+3. 药水瞄准别信 `NPotionHolder._potionTargeting`，用"popup 已关"或 `NTargetManager._targetMode != 0`。
+4. 同名兄弟节点会被 Godot 改名（第二个起变 `@Control@N`），**定位容器再按顺序枚举**，别按名字全局找。
+5. `ToClient` 可能返回 null（虚拟坐标越界），网格滚动看 `visible/direction`，别直接判 null 就放弃。
+6. 选卡网格坐标用公式算（`cardSize=300×422×0.8`、`CardPadding=40`），别遍历卡牌节点。
+
+### 6.5 版本敏感（换游戏版本就得重做）
+
+- Godot 原生偏移只对 **4.5.1 mono x86_64** 有效。
+- `CardCatalog`、各屏字段路径基于 **v0.114.0** 反编译。
+
+### 6.6 Git
+
+- `bin/`、`obj/`、`captures/`、`*.log` 已进 `.gitignore`，**别再提交**（本地文件仍可用）。
+- `tools/SeqTest`、`tools/NativeProbe`、`tools/CardCatalogCheck` 在仓库外，它们的 csproj 改动不受版本控制，换机器要一起带走。
+
+---
+
+## 7. 想加东西时的最短路径
+
+| 你想做的事 | 从哪开始 |
+| --- | --- |
+| 加一个新屏的读写 | `agent.md §7` 八步 + `p0-screen-machine.md` 查判别 + `p0-room-graphs.md` 查字段 |
+| 改接口返回结构 | `docs/bridge-state-api.md` §0 速查 → 改 `RunSnapshot`/`ScreenPayloads` → 同步断言 |
+| 换游戏版本 | `native-coords.md` 重新标定 + `card-catalog.md` 重新生成 + 全屏活体验证 |
+| 上策略层 | 只消费 `observe`（phase + option id），永不读坐标；先做 T6 减少动作次数 |
+| 找某个字段从哪来 | `state-map.md §9` / `p0-room-graphs.md`，确认不了就查 `types-0.114*.txt` |
