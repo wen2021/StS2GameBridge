@@ -19,6 +19,12 @@ public sealed record ActionOutcome
     public string? Error { get; init; }
     public string Status { get; init; } = "";
     public string? Reason { get; init; }
+
+    /// <summary>
+    /// 可判别的失败原因（程序分支用它，<see cref="Reason"/> 给人看）。
+    /// 取值见 <see cref="Codes"/>；未归类时为 null（调用方回落到 status）。
+    /// </summary>
+    public string? Code { get; init; }
     public string? ScreenBefore { get; init; }
     public string? ScreenAfter { get; init; }
     public ScreenPoint? ClickedAt { get; init; }
@@ -34,9 +40,38 @@ public sealed record ActionOutcome
     /// <summary>动作结束后的决策视图（= 下一次循环该看到的东西），由 DecisionActions 填充。</summary>
     public ObserveSnapshot? State { get; init; }
 
-    /// <summary>是否发过输入（区分"没动手"与"动了手但没验证到"）。</summary>
-    public bool InputSent => Status is "applied" or "applied_but_unverified";
+    /// <summary>
+    /// 是否发过输入（点击/按键）。**由生产端显式声明**：status 是开放的具体动词表，
+    /// 用字符串白/黑名单反推必然追不上（`skipped` 有的路径表示"点了且验证成功"，有的表示"没发输入"）。
+    /// </summary>
+    public bool InputSent { get; init; }
 
-    public static ActionOutcome Fail(string error, string status = "failed") =>
-        new() { Ok = false, Error = error, Status = status, Reason = error };
+    public static ActionOutcome Fail(string error, string status = "failed", string? code = null) =>
+        new() { Ok = false, Error = error, Status = status, Reason = error, InputSent = false, Code = code };
+}
+
+/// <summary>
+/// 失败码字典：只放"调用方真的会用分支处理"的几类，不追求穷举。
+/// 新增时同步 docs/bridge-state-api.md §9.2。
+/// </summary>
+public static class Codes
+{
+    /// <summary>游戏窗口不在前台且抢不到前台：输入被拒绝，局面未变。</summary>
+    public const string WindowFocusFailed = "window_focus_failed";
+    /// <summary>找不到游戏进程/窗口（游戏没开或已退出）。</summary>
+    public const string GameProcessMissing = "game_process_missing";
+    /// <summary>target 指向的敌人/卡牌不存在或已死亡。</summary>
+    public const string TargetNotFound = "target_not_found";
+    /// <summary>输入已发出，但没观测到该动作声明的转换（需要重读，不要重点）。</summary>
+    public const string VerifyFailed = "verify_failed";
+    /// <summary>当前不在该动作要求的屏幕上（选择已过期，重读后重选）。</summary>
+    public const string NotOnScreen = "not_on_screen";
+    /// <summary>选择数量已达上限。</summary>
+    public const string SelectionFull = "selection_full";
+    /// <summary>这张牌已经在已选集合里（不是新选择）。</summary>
+    public const string AlreadySelected = "already_selected";
+    /// <summary>调用方给的 stateVersion 无法解析。</summary>
+    public const string BadVersion = "bad_version";
+    /// <summary>读状态失败（附加到了进程但读取报错）。</summary>
+    public const string StateReadFailed = "state_read_failed";
 }

@@ -25,9 +25,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen is not ("event" or "event_combat"))
-            return Fail($"not on event screen (screen={before.Screen})");
+            return Fail($"not on event screen (screen={before.Screen})", Codes.NotOnScreen);
 
         EventPayload? payload = before.Event;
         if (payload is null)
@@ -53,9 +53,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "shop")
-            return Fail($"not on shop screen (screen={before.Screen})");
+            return Fail($"not on shop screen (screen={before.Screen})", Codes.NotOnScreen);
 
         ShopPayload? payload = before.Shop;
         if (payload is null)
@@ -77,6 +77,9 @@ public sealed class ScreenActions
             ScreenBefore = before.Screen,
             ScreenAfter = after.Ok ? after.Screen : null,
             Reason = opened ? null : $"declared transition '{Expected.ShopOpened.Name}' not observed after click",
+            RetryAfterMs = opened ? null : PollMs,
+            SnapshotAfter = after,
+            InputSent = true,
         };
     }
 
@@ -85,9 +88,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "shop")
-            return Fail($"not on shop screen (screen={before.Screen})");
+            return Fail($"not on shop screen (screen={before.Screen})", Codes.NotOnScreen);
 
         ShopPayload? payload = before.Shop;
         if (payload is null)
@@ -115,9 +118,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "shop")
-            return Fail($"not on shop screen (screen={before.Screen})");
+            return Fail($"not on shop screen (screen={before.Screen})", Codes.NotOnScreen);
 
         ShopPayload? payload = before.Shop;
         if (payload is null)
@@ -151,9 +154,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "rest")
-            return Fail($"not on rest screen (screen={before.Screen})");
+            return Fail($"not on rest screen (screen={before.Screen})", Codes.NotOnScreen);
 
         RestPayload? payload = before.Rest;
         if (payload is null)
@@ -178,9 +181,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "rest")
-            return Fail($"not on rest screen (screen={before.Screen})");
+            return Fail($"not on rest screen (screen={before.Screen})", Codes.NotOnScreen);
 
         RestPayload? payload = before.Rest;
         if (payload is null)
@@ -202,9 +205,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "treasure")
-            return Fail($"not on treasure screen (screen={before.Screen})");
+            return Fail($"not on treasure screen (screen={before.Screen})", Codes.NotOnScreen);
 
         TreasurePayload? payload = before.Treasure;
         if (payload is null)
@@ -226,6 +229,9 @@ public sealed class ScreenActions
             ScreenBefore = before.Screen,
             ScreenAfter = after.Ok ? after.Screen : null,
             Reason = opened ? null : $"declared transition '{Expected.ChestOpened.Name}' not observed after click",
+            RetryAfterMs = opened ? null : PollMs,
+            SnapshotAfter = after,
+            InputSent = true,
         };
     }
 
@@ -234,9 +240,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "treasure")
-            return Fail($"not on treasure screen (screen={before.Screen})");
+            return Fail($"not on treasure screen (screen={before.Screen})", Codes.NotOnScreen);
 
         TreasurePayload? payload = before.Treasure;
         if (payload is null)
@@ -260,9 +266,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "treasure")
-            return Fail($"not on treasure screen (screen={before.Screen})");
+            return Fail($"not on treasure screen (screen={before.Screen})", Codes.NotOnScreen);
 
         TreasurePayload? payload = before.Treasure;
         if (payload is null)
@@ -286,9 +292,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "card_select")
-            return Fail($"not on card selection screen (screen={before.Screen})");
+            return Fail($"not on card selection screen (screen={before.Screen})", Codes.NotOnScreen);
 
         CardSelectPayload? payload = before.CardSelect;
         if (payload is null)
@@ -316,6 +322,9 @@ public sealed class ScreenActions
                 ScreenBefore = before.Screen,
                 ScreenAfter = after.Ok ? after.Screen : null,
                 Reason = opened ? null : $"declared transition '{Expected.CardPreviewOpened.Name}' not observed after click",
+                RetryAfterMs = opened ? null : PollMs,
+                SnapshotAfter = after,
+                InputSent = true,
             };
         }
 
@@ -339,9 +348,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "card_select")
-            return Fail($"not on card selection screen (screen={before.Screen})");
+            return Fail($"not on card selection screen (screen={before.Screen})", Codes.NotOnScreen);
 
         CardSelectPayload? payload = before.CardSelect;
         if (payload is null)
@@ -349,11 +358,27 @@ public sealed class ScreenActions
 
         if (payload.PreviewActive)
         {
-            if (payload.PreviewConfirmScreen is null)
+            // 预览层刚弹出时按钮可能还在滑入/布局中，坐标会短暂读不到：轮询等它出现。
+            ScreenPoint? previewAt = payload.PreviewConfirmScreen;
+            RunSnapshot latest = before;
+            for (int i = 0; previewAt is null && i < 8; i++)
+            {
+                Thread.Sleep(PollMs);
+                RunSnapshot again = _run.ReadRun();
+                if (!again.Ok)
+                    continue;
+                latest = again;
+                previewAt = again.CardSelect?.PreviewConfirmScreen;
+                if (again.CardSelect is null || !again.CardSelect.PreviewActive)
+                    break;
+            }
+            // 兜底：预览确认与主确认重合时，用主确认按钮的坐标。
+            previewAt ??= payload.ConfirmScreen;
+            if (previewAt is null)
                 return Fail("preview confirm button coordinate unavailable");
-            ScreenPoint at = payload.PreviewConfirmScreen;
+            ScreenPoint at = previewAt;
             _input.Click(at.X, at.Y);
-            RunSnapshot after = WaitFor(before, s => Expected.CardSelectClosed.Holds(before, s), ChangeTimeoutMs, out bool done);
+            RunSnapshot after = WaitFor(latest, s => Expected.CardSelectClosed.Holds(before, s), ChangeTimeoutMs, out bool done);
             return new ActionOutcome
             {
                 Ok = done,
@@ -362,6 +387,9 @@ public sealed class ScreenActions
                 ScreenBefore = before.Screen,
                 ScreenAfter = after.Ok ? after.Screen : null,
                 Reason = done ? null : $"declared transition '{Expected.CardSelectClosed.Name}' not observed after click",
+                RetryAfterMs = done ? null : PollMs,
+                SnapshotAfter = after,
+                InputSent = true,
             };
         }
 
@@ -379,6 +407,9 @@ public sealed class ScreenActions
             ScreenBefore = before.Screen,
             ScreenAfter = preview.Ok ? preview.Screen : null,
             Reason = shown ? null : $"declared transition '{Expected.CardPreviewOpened.Name}' not observed after click",
+            RetryAfterMs = shown ? null : PollMs,
+            SnapshotAfter = preview,
+            InputSent = true,
         };
     }
 
@@ -387,9 +418,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "card_select")
-            return Fail($"not on card selection screen (screen={before.Screen})");
+            return Fail($"not on card selection screen (screen={before.Screen})", Codes.NotOnScreen);
 
         CardSelectPayload? payload = before.CardSelect;
         if (payload is null)
@@ -409,9 +440,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "card_select")
-            return Fail($"not on card selection screen (screen={before.Screen})");
+            return Fail($"not on card selection screen (screen={before.Screen})", Codes.NotOnScreen);
 
         CardSelectPayload? payload = before.CardSelect;
         if (payload is null)
@@ -422,6 +453,239 @@ public sealed class ScreenActions
         ScreenPoint at = payload.SkipScreen;
         _input.Click(at.X, at.Y);
         return VerifyChange(before, at, "skipped", Expected.CardSelectClosed);
+    }
+
+    // ---- 战斗内手牌选择模式（hand_select） --------------------------------
+    //
+    // 触发来源：CardSelectCmd.FromHand（如 PhotonCut「选择一张手牌放到抽牌堆顶」）。
+    // 此时 NPlayerHand 处于 Mode.SimpleSelect/UpgradeSelect：点手牌 = 选中（不是出牌），
+    // 选够 MinSelect 后确认按钮滑出，点它才真正生效。出牌/结束回合在此模式下全部无效。
+    //
+    // 定位用 uid 点 holder 命中区，**不再用数字键**：数字键取 ActiveHolders（= 可见 holder），
+    // 带过滤的选牌会把不合格 holder 置为不可见、下标左移，静默选错牌（v0.114 NPlayerHand L1443-1491）。
+
+    /// <summary>select:&lt;uid&gt;：点该手牌 holder；按 _selectedCards 回读校验真正选中项。</summary>
+    public ActionOutcome SelectHandCard(ulong uid)
+    {
+        RunSnapshot before = _run.ReadRun();
+        if (!before.Ok)
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
+        if (before.Screen != "hand_select")
+            return Fail($"not on hand selection (screen={before.Screen})", Codes.NotOnScreen);
+
+        HandSelectPayload? payload = before.HandSelect;
+        if (payload is null)
+            return Fail("hand_select payload unavailable");
+
+        HandSelectCardInfo? card = payload.Cards.FirstOrDefault(c => c.Uid == uid);
+        if (card is null)
+        {
+            return payload.SelectedUids.Contains(uid)
+                ? Fail($"card {uid} is already selected (selected={payload.SelectedCount})",
+                    Codes.AlreadySelected, "stale_choice")
+                : Fail($"hand card {uid} is not a candidate (candidates={payload.Cards.Count})",
+                    Codes.TargetNotFound, "stale_choice");
+        }
+
+        return ClickHandCard(before, payload, card);
+    }
+
+    /// <summary>select:slot:&lt;N&gt;（兼容旧格式 select:&lt;N&gt;）：按 hand 槽位选同一张牌。</summary>
+    public ActionOutcome SelectHandCardAtSlot(int slot)
+    {
+        RunSnapshot before = _run.ReadRun();
+        if (!before.Ok)
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
+        if (before.Screen != "hand_select")
+            return Fail($"not on hand selection (screen={before.Screen})", Codes.NotOnScreen);
+
+        HandSelectPayload? payload = before.HandSelect;
+        if (payload is null)
+            return Fail("hand_select payload unavailable");
+
+        HandSelectCardInfo? card = payload.Cards.FirstOrDefault(c => c.Slot == slot);
+        if (card is null)
+        {
+            return Fail(
+                $"hand slot {slot} is not a candidate (candidates={string.Join(",", payload.Cards.Select(c => c.Slot))})",
+                Codes.TargetNotFound, "stale_choice");
+        }
+
+        return ClickHandCard(before, payload, card);
+    }
+
+    private ActionOutcome ClickHandCard(RunSnapshot before, HandSelectPayload payload, HandSelectCardInfo card)
+    {
+        if (payload.PrefsRead && payload.MaxSelect > 0 && payload.SelectedCount >= payload.MaxSelect)
+            return Fail($"selection is already full (max={payload.MaxSelect})", Codes.SelectionFull);
+
+        if (card.Screen is not { } at)
+            return Fail($"hand card slot {card.Slot} ({card.Id}) has no clickable coordinate "
+                        + "(holder container is out of sync with the hand pile)", null, "not_ready");
+
+        _input.Click(at.X, at.Y);
+
+        RunSnapshot after = WaitFor(before, s => HandSelectionMoved(before, s), ChangeTimeoutMs, out bool moved);
+        if (!moved)
+        {
+            return new ActionOutcome
+            {
+                Ok = false,
+                Status = "applied_but_unverified",
+                Code = Codes.VerifyFailed,
+                ScreenBefore = before.Screen,
+                ScreenAfter = after.Ok ? after.Screen : null,
+                ClickedAt = at,
+                Reason = $"no card entered the selection after clicking {card.Id} (uid {card.Uid})",
+                RetryAfterMs = PollMs,
+                SnapshotAfter = after,
+                InputSent = true,
+            };
+        }
+
+        // 选牌态在选择瞬间就结束了（游戏自己收尾）：无法再回读 _selectedCards，只能如实标注。
+        if (after.Screen != "hand_select" || after.HandSelect is not { } hsAfter)
+        {
+            return new ActionOutcome
+            {
+                Ok = true,
+                Status = "selected",
+                ScreenBefore = before.Screen,
+                ScreenAfter = after.Ok ? after.Screen : null,
+                ClickedAt = at,
+                Reason = "selection closed right after select; selected uid not re-verified",
+                SnapshotAfter = after,
+                InputSent = true,
+            };
+        }
+
+        var beforeSet = new HashSet<ulong>(payload.SelectedUids);
+        List<ulong> gained = hsAfter.SelectedUids.Where(u => !beforeSet.Contains(u)).ToList();
+        if (!gained.Contains(card.Uid))
+        {
+            return new ActionOutcome
+            {
+                Ok = false,
+                Status = "failed",
+                Code = Codes.VerifyFailed,
+                ScreenBefore = before.Screen,
+                ScreenAfter = after.Ok ? after.Screen : null,
+                ClickedAt = at,
+                Reason = $"expected uid {card.Uid} / actual uid "
+                         + (gained.Count == 0 ? "none" : string.Join(",", gained)),
+                SnapshotAfter = after,
+                InputSent = true,
+            };
+        }
+
+        // 选满 MaxSelect：确认按钮已滑出，直接确认，省掉上层一次往返。
+        bool reachedMax = hsAfter.MaxSelect > 0 && hsAfter.SelectedCount >= hsAfter.MaxSelect;
+        if (!reachedMax)
+        {
+            return new ActionOutcome
+            {
+                Ok = true,
+                Status = "selected",
+                ScreenBefore = before.Screen,
+                ScreenAfter = after.Ok ? after.Screen : null,
+                ClickedAt = at,
+                SnapshotAfter = after,
+                InputSent = true,
+            };
+        }
+
+        ActionOutcome confirmed = ConfirmHandSelect();
+        return confirmed with
+        {
+            ScreenBefore = before.Screen,
+            Status = confirmed.Ok ? "selected_and_confirmed" : "selected",
+        };
+    }
+
+    /// <summary>select:confirm：点手牌选择模式的确认按钮（选够 MinSelect 后可用）。</summary>
+    public ActionOutcome ConfirmHandSelect()
+    {
+        RunSnapshot before = _run.ReadRun();
+        if (!before.Ok)
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
+        if (before.Screen != "hand_select")
+            return Fail($"not on hand selection (screen={before.Screen})", Codes.NotOnScreen);
+
+        HandSelectPayload? payload = before.HandSelect;
+        if (payload is null)
+            return Fail("hand_select payload unavailable");
+        if (!payload.ConfirmEnabled || payload.ConfirmScreen is null)
+            return Fail($"confirm is not available (selected={payload.SelectedCount}, min={payload.MinSelect})");
+
+        ScreenPoint at = payload.ConfirmScreen;
+        _input.Click(at.X, at.Y);
+
+        RunSnapshot after = WaitFor(before, s => s.Ok && s.Screen != "hand_select", ChangeTimeoutMs, out bool closed);
+        return new ActionOutcome
+        {
+            Ok = closed,
+            Status = closed ? "confirmed" : "applied_but_unverified",
+            Code = closed ? null : Codes.VerifyFailed,
+            ClickedAt = at,
+            ScreenBefore = before.Screen,
+            ScreenAfter = after.Ok ? after.Screen : null,
+            Reason = closed ? null : "hand selection did not close after confirm click",
+            RetryAfterMs = closed ? null : PollMs,
+            SnapshotAfter = after,
+            InputSent = true,
+        };
+    }
+
+    /// <summary>
+    /// select:cancel：退出可取消的手牌选择（仅 prefs.Cancelable 时提供）。
+    /// 入口是选择模式的 backstop 面板：右键点它（右键不会被卡牌当成选中，见 NCardHolder.OnMouseReleased
+    /// 只对 Left 生效），随后必须观测到选择态结束才算成功。
+    /// </summary>
+    public ActionOutcome CancelHandSelect()
+    {
+        RunSnapshot before = _run.ReadRun();
+        if (!before.Ok)
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
+        if (before.Screen != "hand_select")
+            return Fail($"not on hand selection (screen={before.Screen})", Codes.NotOnScreen);
+
+        HandSelectPayload? payload = before.HandSelect;
+        if (payload is null)
+            return Fail("hand_select payload unavailable");
+        if (!payload.Cancelable)
+            return Fail("this hand selection is not cancelable", Codes.TargetNotFound);
+        if (payload.CancelScreen is not { } at)
+            return Fail("cancel panel coordinate unavailable", Codes.TargetNotFound);
+
+        _input.Click(at.X, at.Y, "right");
+
+        RunSnapshot after = WaitFor(before, s => s.Ok && s.Screen != "hand_select", ChangeTimeoutMs, out bool closed);
+        return new ActionOutcome
+        {
+            Ok = closed,
+            Status = closed ? "canceled" : "applied_but_unverified",
+            Code = closed ? null : Codes.VerifyFailed,
+            ClickedAt = at,
+            ScreenBefore = before.Screen,
+            ScreenAfter = after.Ok ? after.Screen : null,
+            Reason = closed ? null : "hand selection did not close after cancel click",
+            RetryAfterMs = closed ? null : PollMs,
+            SnapshotAfter = after,
+            InputSent = true,
+        };
+    }
+
+    /// <summary>手牌选择是否发生了推进：已选集合变化（含"换掉一张"），或该模式已结束。</summary>
+    private static bool HandSelectionMoved(RunSnapshot before, RunSnapshot after)
+    {
+        if (!after.Ok)
+            return false;
+        if (after.Screen != "hand_select")
+            return true;
+        if (after.HandSelect is not { } hs)
+            return false;
+        List<ulong> prev = before.HandSelect?.SelectedUids ?? new List<ulong>();
+        return hs.SelectedUids.Count != prev.Count || hs.SelectedUids.Except(prev).Any();
     }
 
     /// <summary>
@@ -461,9 +725,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "relic_select")
-            return Fail($"not on relic selection screen (screen={before.Screen})");
+            return Fail($"not on relic selection screen (screen={before.Screen})", Codes.NotOnScreen);
 
         RelicChoiceInfo? relic = before.RelicSelect?.Relics.FirstOrDefault(r => r.Index == index);
         if (relic is null)
@@ -484,9 +748,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "relic_select")
-            return Fail($"not on relic selection screen (screen={before.Screen})");
+            return Fail($"not on relic selection screen (screen={before.Screen})", Codes.NotOnScreen);
 
         ScreenPoint? at = before.RelicSelect?.SkipScreen;
         if (at is null)
@@ -504,16 +768,16 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "game_over")
-            return Fail($"not on game over screen (screen={before.Screen})", "stale_choice");
+            return Fail($"not on game over screen (screen={before.Screen})", Codes.NotOnScreen, "stale_choice");
 
         GameOverPayload? p = before.GameOver;
         if (p is null)
-            return Fail("game over payload unavailable", "not_ready");
+            return Fail("game over payload unavailable", null, "not_ready");
         if (!p.CanPress(verb))
             return Fail($"game_over '{verb}' is not ready (enabled=false; the screen is still animating)",
-                "not_ready");
+                null, "not_ready");
 
         ScreenPoint at = verb switch
         {
@@ -537,19 +801,19 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "pause")
-            return Fail($"not on pause menu (screen={before.Screen})", "stale_choice");
+            return Fail($"not on pause menu (screen={before.Screen})", Codes.NotOnScreen, "stale_choice");
 
         MenuButtonInfo? button = before.Pause?.Buttons.FirstOrDefault(b => b.Id == buttonId);
         if (button is null)
             return Fail($"pause button '{buttonId}' is not available"
                         + $" (have: {string.Join(",", before.Pause?.Buttons.Select(b => b.Id) ?? Array.Empty<string>())})",
-                "stale_choice");
+                null, "stale_choice");
         if (!button.Visible || button.Screen is null)
-            return Fail($"pause button '{buttonId}' is not clickable", "not_ready");
+            return Fail($"pause button '{buttonId}' is not clickable", null, "not_ready");
         if (!button.Enabled)
-            return Fail($"pause button '{buttonId}' is disabled", "not_ready");
+            return Fail($"pause button '{buttonId}' is disabled", null, "not_ready");
 
         // 只有"放弃本局"会弹确认框，其余都是离开暂停屏。
         Transition expected = buttonId == "give_up" ? Expected.AbandonConfirmOpened : Expected.PauseLeft;
@@ -563,13 +827,13 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "modal")
-            return Fail($"not on a modal screen (screen={before.Screen})", "stale_choice");
+            return Fail($"not on a modal screen (screen={before.Screen})", Codes.NotOnScreen, "stale_choice");
 
         ScreenPoint? at = yes ? before.Modal?.Yes : before.Modal?.No;
         if (at is null)
-            return Fail($"modal has no '{(yes ? "yes" : "no")}' button", "not_ready");
+            return Fail($"modal has no '{(yes ? "yes" : "no")}' button", null, "not_ready");
 
         _input.Click(at.X, at.Y);
         return VerifyChange(before, at, yes ? "confirmed" : "cancelled", Expected.ModalClosed);
@@ -584,7 +848,7 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen.StartsWith("menu", StringComparison.Ordinal))
             return new ActionOutcome { Ok = true, Status = "already_in_menu", ScreenAfter = before.Screen };
 
@@ -660,20 +924,20 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Menu is null)
-            return Fail($"not on a main menu screen (screen={before.Screen})");
+            return Fail($"not on a main menu screen (screen={before.Screen})", Codes.NotOnScreen);
 
         MenuButtonInfo? button = before.Menu.Buttons.FirstOrDefault(b => b.Id == buttonId);
         if (button is null)
             return Fail($"menu button '{buttonId}' is not available on layer '{before.Menu.Layer}'"
-                        + $" (have: {string.Join(",", before.Menu.Buttons.Select(b => b.Id))})", "stale_choice");
+                        + $" (have: {string.Join(",", before.Menu.Buttons.Select(b => b.Id))})", null, "stale_choice");
         if (!button.Visible)
-            return Fail($"menu button '{buttonId}' is hidden in the current state", "not_ready");
+            return Fail($"menu button '{buttonId}' is hidden in the current state", null, "not_ready");
         if (!button.Enabled)
-            return Fail($"menu button '{buttonId}' is disabled", "not_ready");
+            return Fail($"menu button '{buttonId}' is disabled", null, "not_ready");
         if (button.Screen is null)
-            return Fail($"menu button '{buttonId}' has no clickable coordinate", "not_ready");
+            return Fail($"menu button '{buttonId}' has no clickable coordinate", null, "not_ready");
 
         // 每颗按钮声明自己的预期转换（"变了任何一点"不算成功——那正是误点"每日挑战"却没被发现的原因）。
         Transition expected = buttonId switch
@@ -708,9 +972,9 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "menu.character_select")
-            return Fail($"not on character select screen (screen={before.Screen})");
+            return Fail($"not on character select screen (screen={before.Screen})", Codes.NotOnScreen);
 
         MenuCharacterInfo? character = before.Menu?.Characters.FirstOrDefault(c => c.Index == index);
         if (character is null)
@@ -729,15 +993,15 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "menu.character_select")
-            return Fail($"not on character select screen (screen={before.Screen})");
+            return Fail($"not on character select screen (screen={before.Screen})", Codes.NotOnScreen);
 
         MenuButtonInfo? embark = before.Menu?.Buttons.FirstOrDefault(b => b.Id == "confirm");
         if (embark is null || embark.Screen is null)
-            return Fail("embark button coordinate unavailable", "not_ready");
+            return Fail("embark button coordinate unavailable", null, "not_ready");
         if (!before.Menu!.CanConfirm)
-            return Fail($"embark is disabled (selected={before.Menu.SelectedCharacter ?? "none"})", "not_ready");
+            return Fail($"embark is disabled (selected={before.Menu.SelectedCharacter ?? "none"})", null, "not_ready");
 
         ScreenPoint at = embark.Screen;
         _input.Click(at.X, at.Y);
@@ -760,7 +1024,7 @@ public sealed class ScreenActions
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
 
         PotionSlotInfo? info = before.PotionSlots.FirstOrDefault(x => x.Index == slot);
         if (info is null)
@@ -810,6 +1074,7 @@ public sealed class ScreenActions
             ScreenBefore = before.Screen,
             ScreenAfter = after.Ok ? after.Screen : null,
             SnapshotAfter = after,
+            InputSent = true,
         };
 
     private ActionOutcome Unverified(ScreenPoint at, RunSnapshot before, RunSnapshot after, string reason)
@@ -817,12 +1082,14 @@ public sealed class ScreenActions
         {
             Ok = false,
             Status = "applied_but_unverified",
+            Code = Codes.VerifyFailed,
             ClickedAt = at,
             ScreenBefore = before.Screen,
             ScreenAfter = after.Ok ? after.Screen : null,
             Reason = reason,
             RetryAfterMs = PollMs,
             SnapshotAfter = after,
+            InputSent = true,
         };
 
     private static bool PotionGone(RunSnapshot s, int countBefore)
@@ -871,6 +1138,7 @@ public sealed class ScreenActions
             Reason = applied ? null : $"declared transition '{expected.Name}' not observed after click",
             RetryAfterMs = applied ? null : PollMs,
             SnapshotAfter = after,
+            InputSent = true,
         };
     }
 
@@ -895,15 +1163,21 @@ public sealed class ScreenActions
         return last;
     }
 
+    /// <summary>多点流程里的中间步失败（已发过输入）：与实例版同一形状，避免出现契约外的 status。</summary>
     private static ActionOutcome Unverified(ScreenPoint at, string screen, RunSnapshot last, string reason) => new()
     {
         Ok = false,
-        Status = "unverified",
+        Status = "applied_but_unverified",
+        Code = Codes.VerifyFailed,
         ClickedAt = at,
         ScreenBefore = screen,
         ScreenAfter = last.Ok ? last.Screen : null,
         Reason = reason,
+        RetryAfterMs = PollMs,
+        SnapshotAfter = last,
+        InputSent = true,
     };
 
-    private static ActionOutcome Fail(string reason, string status = "failed") => ActionOutcome.Fail(reason, status);
+    private static ActionOutcome Fail(string reason, string? code = null, string status = "failed") =>
+        ActionOutcome.Fail(reason, status, code);
 }

@@ -2,6 +2,17 @@ using System.Windows.Forms;
 
 namespace GameBridge;
 
+/// <summary>
+/// 输入安全阀拒绝发送（窗口找不到 / 抢不到前台）：带机器可读 code，动作层原样上报，
+/// 调用方不必解析中文错误串。
+/// </summary>
+public sealed class InputRejectedException : InvalidOperationException
+{
+    public InputRejectedException(string message, string code) : base(message) => Code = code;
+
+    public string Code { get; }
+}
+
 /// <summary>底层输入：键盘按键、鼠标移动/点击。坐标默认相对游戏客户区。</summary>
 public sealed class InputSender
 {
@@ -166,13 +177,13 @@ public sealed class InputSender
 
         if (!_window.Found)
         {
-            throw new InvalidOperationException("找不到游戏窗口，已拒绝发送输入");
+            throw new InputRejectedException("找不到游戏窗口，已拒绝发送输入", Codes.GameProcessMissing);
         }
 
         if (!_window.IsForeground() && !_window.Focus())
         {
             // 宁可失败，也不要把按键打到别的窗口里。
-            throw new InvalidOperationException("无法把游戏窗口切到前台，已拒绝发送输入");
+            throw new InputRejectedException("无法把游戏窗口切到前台，已拒绝发送输入", Codes.WindowFocusFailed);
         }
     }
 

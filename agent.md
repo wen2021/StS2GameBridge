@@ -16,7 +16,7 @@ GameBridge 是《Slay the Spire 2》的**外置进程桥**：读取游戏进程�
 
 - **零视觉依赖**：不截图、不 OCR、不过视觉模型。语义全部来自游戏对象字段，坐标来自原生 `Control` 矩形或布局公式。
 - **两层 API**：`/api/observe`（决策层：phase + 语义 option id，无坐标）/ `/api/act`（执行层：校验→定位→点击→验证）。
-- **非目标**：开局流程（主菜单/选人/进阶/种子）、游戏内策略 AI、后台输入通道（见 OPT-5）。
+- **非目标**：进阶/种子的精细控制（开局流程本身已支持：主菜单 → 单人 → 标准 → 选角 → Embark）、游戏内策略 AI、后台输入通道（见 OPT-5）。
 
 ## 2. 30 秒上手
 
@@ -26,7 +26,7 @@ $env:DOTNET_CLI_HOME='D:\makemod\sthes2\.dotnet_home'
 $env:NUGET_PACKAGES='D:\makemod\sthes2\.nuget\packages'
 dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
 
-# 单测（当前 147 断言）
+# 单测（当前 239 断言）
 dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
 
 # 一次性 CLI（stdout 只有 JSON）
@@ -55,7 +55,8 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 ```
 决策层   src/Actions/ObserveView.cs        快照 → phase + option id（无坐标、无 NXxx 名、无时序）
 动作层   src/Actions/DecisionActions.cs    id 解析 → ScreenActions / GameActions / RunActions / MapActions
-执行层   src/Actions/ScreenActions.cs      读快照→校验→点击→轮询重读→ok/unverified
+执行层   src/Actions/ScreenActions.cs      读快照→校验→点击→验声明转换→ok/applied_but_unverified
+         src/Actions/ExpectedTransitions.cs 每个动作声明的预期转换（取代通用指纹 diff）
          src/Actions/GameActions.cs        战斗出牌/结束回合（uid 定位、回合纪律）
          src/Actions/MapActions.cs         地图选点
          src/Actions/RunActions.cs         奖励/跳过
@@ -79,12 +80,18 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 | 文件 | 职责 |
 | --- | --- |
 | `src/Program.cs` | CLI 命令分发（serve/run/observe/act/seq/run/click/key/...） |
-| `src/Server/BridgeServer.cs` | HTTP 端点（`/api/state|enemies|run|map|observe|act|action/*`） |
+| `src/Server/BridgeServer.cs` | HTTP 端点（`/api/state|enemies|run|map|observe|act|card-text|text|action/*`） |
 | `src/Server/BridgeLog.cs` | 全链路日志（`[cli]/[http]/[act]/[seq]/[input]`，路径可用 `GAMEBRIDGE_LOG` 覆盖） |
 | `src/Reading/ClrmdStateReader.cs` | 战斗读取 + 原生坐标 + `BuildCreatureNodeMap` |
 | `src/Reading/ClrmdStateReader.Run.cs` | `ReadRun`（判屏、玩家、奖励、事件挂载、坐标工具 `TryNativeCenter`） |
 | `src/Reading/ClrmdStateReader.Screens.cs` | 商店/休息/宝箱/事件/选卡/药水槽/遗物/终局 payload |
 | `src/Reading/ClrmdStateReader.Map.cs` | 地图图结构（`_mapPointDictionary` + 原生矩形） |
+| `src/Reading/ClrmdStateReader.Loc.cs` | 活体语言码（`LocManager.Language`）+ 卡牌实例 `_dynamicVars` 变量 |
+| `src/Loc/PckArchive.cs` | Godot 4 PCK v3 只读目录解析（`abs = file_base + offset`，无视 flags） |
+| `src/Loc/LocStore.cs` | 语言表懒加载 + 进程内缓存 + 当前语言→eng 回退 + 卡牌文本组装 |
+| `src/Loc/LocFormat.cs` | SmartFormat 子集（`diff`/`show`/`energyIcons`/`starIcons`）+ BBCode 剥除 |
+| `src/Loc/CardTextService.cs` | `/api/card-text` 与 CLI `cardtext` 的查询编排（vars 优先级/语言探测） |
+| `src/Loc/LocTextService.cs` | `/api/text` 与 CLI `text`：按 loc key 跨表查（cards/relics/potions/powers/events） |
 | `src/Reading/ClrReadHelper.cs` | ClrMD 读取原语（`ReadAddr/ReadInt/ReadBool/ReadListAddrs/ReadHashSetRefValues/ReadStructInt`） |
 | `src/Native/NativeUi.cs` / `NativePositions.cs` | 原生节点 rect、global transform、children、`ToClient` 换算 |
 | `src/Actions/ObserveView.cs` | 快照 → 决策视图（phase 表、options/also、waiting 优先级） |
@@ -93,18 +100,19 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 | `src/Actions/GameActions.cs` / `SequencePlayer.cs` | 战斗动作与批量序列（回合纪律在这里） |
 | `src/Native/InputSender.cs` | SendInput 封装；`Wheel` 向下=负 `mouseData` |
 | `src/Contracts/RunSnapshot.cs` / `ScreenPayloads.cs` / `ActionOutcome.cs` | 输出契约（改字段要同步文档） |
-| `../SeqTest/Program.cs` | 假读器 + HTTP 断言（147 条） |
+| `../SeqTest/Program.cs` | 假读器 + HTTP 断言（239 条） |
 
 ## 5. 核心约定
 
 - **语义 id 命名**：`<域>:<索引或动作>`。域与屏对应：`event` `shop` `rest` `treasure` `card` `card_select`
   `relic` `potion` `map` `reward` `play` `endturn` `game_over` `skip`。
-- **动作返回**：`{ok, error, status, reason, screenBefore, screenAfter, clickedAt, rewardsAfter}`；
-  `ok=false` 且 `status=rejected` 表示**没发输入**；`status=unverified` 表示发了输入但没看到预期变化——
-  调用方应重读 `observe`，**不要重试同一个 id**。
+- **动作返回**：`{ok, error, status, reason, screenBefore, screenAfter, clickedAt, retryAfterMs, state}`；
+  `status` 五态：`applied`（具体动词）/ `applied_but_unverified`（发了输入但没观测到声明转换）/
+  `not_ready`（没发输入：禁用/过渡，可等） / `stale_choice`（id 已失效，必须重读重选） / `failed`（真错误）。
+  响应里的 `state` 就是下一次循环该看到的东西，不必再读一次。
 - **校验优先**：相位、索引、坐标、约束（选卡 MaxSelect、药水槽空、金币）全部先校验，不匹配直接拒绝。
-- **验证方式**：点击后轮询重读（`ChangeTimeoutMs`），以"可观测状态变化"为成功标准（如选卡数变化、
-  屏关闭、金币减少、遗物入包），而不是"点了就当成功"。
+- **验证方式**：点击后轮询重读（`ChangeTimeoutMs`），以该动作**声明的转换**为成功标准
+  （见 `src/Actions/ExpectedTransitions.cs`），而不是"任何变化"或"点了就当成功"。
 - **坐标**：客户区像素；虚拟 1920×1080 → 客户区按比例换算；重读节点矩形可自适应窗口缩放。
 - **决策层不接触坐标**：`observe` 的输出里没有坐标；坐标只在 `run`/payload 与执行层内部出现。
 
@@ -113,7 +121,8 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 `combat`（出牌/结束回合/药水含瞄准）、`map`、`rewards`、`card_reward`、`card_select`（网格 + 整组 bundle）、
 `relic_select`、`event`（ancient + default）、`shop`、`rest`、`treasure`、`game_over`。
 
-只识别不输出内容：`deck_view` / `card_pile` / `simple_cards_view` / 主菜单。
+只识别不输出内容：`deck_view` / `card_pile` / `simple_cards_view`。
+主菜单 / 角色选择 / 暂停 / 确认弹窗已完整支持（语义 button id，见 `docs/bridge-state-api.md` §22）。
 
 ## 7. 新增一屏的标准流程
 
@@ -134,7 +143,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 ## 8. 测试
 
 - `SeqTest` 启动假 `BridgeServer` + `FakeRunReader`，通过真实 HTTP 路径断言；
-  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 147）。
+  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 239）。
 - 单测不碰游戏，不验证真实坐标/UI；**UI 相关必须活体验证**。
 - 活体验证建议顺序：`observe` 看 phase → `act` → `run` 读状态 → 日志看 `[input]` 点击坐标。
 

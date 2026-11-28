@@ -413,8 +413,16 @@ NCreatureVisuals 字段：
 4. **枚举 holder 的两条路**：
    a) `CardHolderContainer` 的 children 在**原生侧**（GetChildren 是原生调用）→ 需读原生 Node 子节点链；
    b) **纯托管替代**：ClrMD 堆枚举所有 `NHandCardHolder` 实例，过滤 `_hand == 当前NPlayerHand` 且可见（可见性在原生侧，可用 `_targetPosition` 合理性+在 CardModel 手牌列表中匹配 `CardNode._model` 来筛）。手牌卡模型列表（§4）与 holder 通过 `CardNode._model` 引用相等匹配。
+   **选牌态（hand_select）实际采用 a 的降级版**：不枚举托管 holder（堆枚举几百 ms，不能进 observe 热路径），
+   而是按"容器子节点数 == 手牌数 − 已选数"对齐——`Add(card, GetHandInsertIndex)` 按模型顺序插入，
+   被选走的 holder 会被 `RemoveCardHolder` 移出容器，所以剩余顺序仍是牌堆顺序。数量不一致时
+   直接判 `layoutExact=false`、坐标给 null（fail-closed），不做任何推断。
 5. 容器屏幕位置：`CardHolderContainer.NativePtr` → 原生 Control global position。手牌整体在屏幕底部中央；NPlayerHand 的显隐位移常量 `_showPosition=(0,0)`、`_hidePosition=(0,500)`、`_disablePosition=(0,100)`（静态 Vector2 字段）。
 6. 聚焦卡（悬停放大）：`NPlayerHand.<FocusedHolder>k__BackingField`；聚焦时该卡角度=0、缩放=1、y 抬高（RefreshLayout L845-L855），其余卡向两侧让位（±最多100px 偏移）。
+7. **数字键语义（别再用来选牌）**：`NPlayerHand._UnhandledInput` L1443-1491 按下数字键时取 `ActiveHolders`
+   （= `Holders.Where(IsVisibleInTree())`，而 `Holders` 就是容器子节点）的第 i 个；`Mode.SimpleSelect` 下即选中该牌。
+   带过滤的选牌会把不合格 holder 置 `Visible=false` 再 `RefreshLayout()`（按 `ActiveHolders.Count` 重排），
+   下标整体左移 —— 所以"数字键序号" ≠ "cards[] 下标"。选牌统一改成点 holder 命中区（`%Hitbox` 中心）。
 
 ### 6.4 其它托管坐标线索
 - `NCombatUi._originalPlayContainerCardPositions` / `_originalPlayContainerCardScales`（Dictionary\<NCard, Vector2>）：peek 模式前打出区卡位备份。

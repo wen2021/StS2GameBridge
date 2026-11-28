@@ -58,6 +58,8 @@ public sealed record ShopEntryInfo
     public int LocalIndex { get; init; }
     /// <summary>商品标识：卡牌/遗物/药水 ModelId；删卡服务为 remove_card。</summary>
     public string Item { get; init; } = "";
+    /// <summary>卡牌条目的卡牌实例地址（非卡牌条目为 0）。</summary>
+    public ulong Uid { get; init; }
     public int Cost { get; init; }
     public bool EnoughGold { get; init; }
     public bool Stocked { get; init; }
@@ -206,6 +208,8 @@ public sealed record CardSelectCardInfo
 {
     public int Index { get; init; }
     public string Id { get; init; } = "";
+    /// <summary>卡牌实例地址（可直接喂 /api/card-text?uid=… 取含数值的完整文本）。</summary>
+    public ulong Uid { get; init; }
     public bool Upgraded { get; init; }
     public bool Selected { get; init; }
     /// <summary>是否落在网格可视区内（false 时需滚动）。</summary>
@@ -214,4 +218,69 @@ public sealed record CardSelectCardInfo
     public string Direction { get; init; } = "";
     /// <summary>按网格几何算出的点击中心（客户区）；不可见或算不出为 null。</summary>
     public ScreenPoint? Screen { get; init; }
+}
+
+/// <summary>
+/// 战斗内手牌选择模式（screen=hand_select，v0.114 实测）：
+/// 没有 overlay、没有网格，而是 NPlayerHand 进入 Mode.SimpleSelect / UpgradeSelect，
+/// 手牌按数字键选中后落进 _selectedHandCardContainer，最后点 _selectModeConfirmButton 确认。
+/// 此时出牌（play:）全部无效，必须走 select:* 协议。
+///
+/// 定位方式（v0.114 校正）：**不再用数字键**。数字键取的是 NPlayerHand.ActiveHolders
+/// （= Holders.Where(IsVisibleInTree())），带过滤的选牌会把不合格的 holder 置为不可见，
+/// 下标随之左移 → 数字键会静默选错牌。现在按 uid 点 holder 命中区，并用 _selectedCards 回读校验。
+/// </summary>
+public sealed record HandSelectPayload
+{
+    /// <summary>simple_select | upgrade_select。</summary>
+    public string Mode { get; init; } = "";
+    /// <summary>NPlayerHand._currentMode 原始值（2=SimpleSelect 3=UpgradeSelect）。</summary>
+    public int ModeCode { get; init; }
+    public int MinSelect { get; init; }
+    public int MaxSelect { get; init; }
+    /// <summary>prefs 是否读到（false 时约束字段不可信）。</summary>
+    public bool PrefsRead { get; init; }
+    public bool RequireManualConfirmation { get; init; }
+    public bool Cancelable { get; init; }
+    public int SelectedCount { get; init; }
+    /// <summary>已选卡牌实例地址（uid），与 hand 卡片的 Uid 对应。</summary>
+    public List<ulong> SelectedUids { get; init; } = new();
+    /// <summary>NConfirmButton._isEnabled：选够 MinSelect 后才会滑出并可点。</summary>
+    public bool ConfirmEnabled { get; init; }
+    public ScreenPoint? ConfirmScreen { get; init; }
+    /// <summary>取消入口（仅 Cancelable 时有；读不到为 null）。</summary>
+    public ScreenPoint? CancelScreen { get; init; }
+
+    /// <summary>触发屏：combat（NCombatRoom）| event（NEventRoom 内嵌战斗）。</summary>
+    public string RoomKind { get; init; } = "";
+
+    /// <summary>
+    /// holder 容器子节点数是否与"手牌 - 已选"一致：false 时坐标不可信（cards[].screen 一律 null）。
+    /// 正常选牌态下容器顺序 = 牌堆顺序，被选中的 holder 会移出手牌容器，所以可以按下标对齐。
+    /// </summary>
+    public bool LayoutExact { get; init; }
+
+    /// <summary>候选手牌（容器顺序；不含已被选走的牌）。</summary>
+    public List<HandSelectCardInfo> Cards { get; init; } = new();
+}
+
+public sealed record HandSelectCardInfo
+{
+    /// <summary>在 handSelect.cards[] 中的顺序（0 起；= holder 容器内顺序）。</summary>
+    public int Index { get; init; }
+    /// <summary>PlayerCombatState.Hand 的槽位（与 /api/state 的 hand[].slot 一致）；select:slot:&lt;N&gt; 用它。</summary>
+    public int Slot { get; init; }
+    /// <summary>卡牌实例地址（与 /api/state 的 hand[].uid 一致）；select:&lt;uid&gt; 用它。</summary>
+    public ulong Uid { get; init; }
+    public string Id { get; init; } = "";
+    public bool Upgraded { get; init; }
+    public bool Selected { get; init; }
+    /// <summary>holder 命中区中心（客户区）。容器对齐失败时为 null（不猜坐标）。</summary>
+    public ScreenPoint? Screen { get; init; }
+    /// <summary>
+    /// 能否被选中（holder 原生 visible）。**目前恒为 null**：原生 CanvasItem.visible 位尚未标定
+    /// （见 docs/unified-state-recommendations.md D3）。null = 未知，不要当 true。
+    /// 过滤型选牌时请按 uid 选、并依赖服务端的 uid 级校验。
+    /// </summary>
+    public bool? Visible { get; init; }
 }

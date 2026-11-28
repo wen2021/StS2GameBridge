@@ -37,22 +37,36 @@ public sealed class DecisionActions
 
     /// <summary>
     /// 执行一个语义动作。<paramref name="version"/> 是调用方读到的
-    /// <see cref="ObserveSnapshot.StateVersion"/>：与当前不符说明世界已变，直接 stale_choice，不发输入。
+    /// <see cref="ObserveSnapshot.StateVersion"/>（"0x…" 字符串或十进制均可）：
+    /// 与当前不符说明世界已变，直接 stale_choice，不发输入。
     /// </summary>
-    public ActionOutcome Act(string id, string? target, long? version)
+    public ActionOutcome Act(string id, string? target, string? version)
     {
-        if (version is { } expectedVersion)
+        long? expectedVersion = null;
+        if (!string.IsNullOrWhiteSpace(version))
         {
+            expectedVersion = ObserveView.ParseVersion(version);
+            if (expectedVersion is null)
+            {
+                return ActionOutcome.Fail($"bad version: {version} (expected 0x… or decimal)",
+                    "failed", Codes.BadVersion);
+            }
+        }
+
+        if (expectedVersion is { } expected)
+        {
+            // advisory 闸门：这里只做"世界变没变"的廉价预判；ActCore 内部各自重读后的校验才是权威。
+            // 两层故意不合成为一次读——否则会丢掉"点击前重新校验坐标/启用态"这道防线。
             RunSnapshot now = _run.ReadRun();
             long currentVersion = ObserveView.Version(now);
-            if (!now.Ok || currentVersion != expectedVersion)
+            if (!now.Ok || currentVersion != expected)
             {
-                BridgeLog.Write($"[act] id={id} stale: version {expectedVersion} != {currentVersion}");
+                BridgeLog.Write($"[act] id={id} stale: version {expected} != {currentVersion}");
                 return new ActionOutcome
                 {
                     Ok = false,
                     Status = "stale_choice",
-                    Reason = $"state version changed ({expectedVersion} -> {currentVersion}); re-read and choose again",
+                    Reason = $"state version changed ({version} -> {ObserveView.StateVersionHex(currentVersion)}); re-read and choose again",
                     ScreenAfter = now.Ok ? now.Screen : null,
                     State = now.Ok ? ObserveView.Build(now) : null,
                 };
@@ -62,9 +76,13 @@ public sealed class DecisionActions
         BridgeLog.Write($"[act] id={id} target={target}");
         ActionOutcome outcome = ActCore(id, target);
 
+        // 统一补齐失败码：applied_but_unverified 的语义就是"没验证到"，各屏不必各自重复声明。
+        if (outcome.Code is null && outcome.Status == "applied_but_unverified")
+            outcome = outcome with { Code = Codes.VerifyFailed };
+
         // act 直接带出新状态：循环下一次迭代不用再读一次（"做出选择 + process(返回值)"）。
         RunSnapshot? after = outcome.SnapshotAfter;
-        if (after is null && outcome.Status is "applied" or "applied_but_unverified")
+        if (after is null && outcome.InputSent)
             after = _run.ReadRun();
         if (after is { Ok: true })
             outcome = outcome with { State = ObserveView.Build(after) };
@@ -97,6 +115,9 @@ public sealed class DecisionActions
 
         if (id.StartsWith("card_select:", StringComparison.Ordinal))
             return ActCardSelect(id);
+
+        if (id.StartsWith("select:", StringComparison.Ordinal))
+            return ActHandSelect(id);
 
         if (id.StartsWith("map:", StringComparison.Ordinal))
             return ActMap(id);
@@ -251,6 +272,39 @@ public sealed class DecisionActions
         return _screens.SelectCard(index);
     }
 
+    /// <summary>
+    /// select:&lt;uid&gt; 点该手牌；select:slot:&lt;N&gt; 或旧的 select:&lt;N&gt;(N≤9) 按 hand 槽位选；
+    /// select:confirm 确认；select:cancel 退出可取消的选择。
+    /// </summary>
+    private ActionOutcome ActHandSelect(string id)
+    {
+        if (_screens is null)
+            return ActionOutcome.Fail("screen actions not configured");
+
+        string tail = id.AsSpan("select:".Length).ToString();
+        if (tail == "confirm")
+            return _screens.ConfirmHandSelect();
+        if (tail == "cancel")
+            return _screens.CancelHandSelect();
+
+        if (tail.StartsWith("slot:", StringComparison.Ordinal))
+        {
+            return int.TryParse(tail.AsSpan(5), out int slot)
+                ? _screens.SelectHandCardAtSlot(slot)
+                : ActionOutcome.Fail($"bad select id: {id} (expected select:slot:<N>)");
+        }
+
+        // 兼容一轮：旧格式 select:<slot>，槽位只有 0..9，其余一律当 uid。
+        if (int.TryParse(tail, out int legacySlot) && legacySlot is >= 0 and <= 9)
+            return _screens.SelectHandCardAtSlot(legacySlot);
+
+        if (ulong.TryParse(tail, out ulong uid))
+            return _screens.SelectHandCard(uid);
+
+        return ActionOutcome.Fail(
+            $"bad select id: {id} (expected select:<uid> | select:slot:<N> | select:confirm | select:cancel)");
+    }
+
     private ActionOutcome ActEvent(string id)
     {
         if (_screens is null)
@@ -315,17 +369,17 @@ public sealed class DecisionActions
 
         RunSnapshot snap = _run.ReadRun();
         if (!snap.Ok)
-            return ActionOutcome.Fail($"run read failed: {snap.Error}");
+            return ActionOutcome.Fail($"run read failed: {snap.Error}", "failed", Codes.StateReadFailed);
         if (snap.Screen != "rewards")
-            return ActionOutcome.Fail($"not on rewards screen (screen={snap.Screen})");
+            return ActionOutcome.Fail($"not on rewards screen (screen={snap.Screen})", "failed", Codes.NotOnScreen);
 
         RewardItem? item = snap.Rewards?.Items.FirstOrDefault(i => i.Index == index);
         if (item is null)
-            return ActionOutcome.Fail($"reward index {index} out of range");
+            return ActionOutcome.Fail($"reward index {index} out of range", "failed", Codes.TargetNotFound);
         if (!string.Equals(item.Type, type, StringComparison.Ordinal))
-            return ActionOutcome.Fail($"reward {index} is {item.Type}, not {type} (stale id?)");
+            return ActionOutcome.Fail($"reward {index} is {item.Type}, not {type} (stale id?)", "failed", Codes.TargetNotFound);
         if (!item.Clickable)
-            return ActionOutcome.Fail($"reward {index} ({type}) is no longer available");
+            return ActionOutcome.Fail($"reward {index} ({type}) is no longer available", "failed", Codes.TargetNotFound);
 
         return _rewards.PickReward(index);
     }
@@ -346,18 +400,19 @@ public sealed class DecisionActions
         if (!ulong.TryParse(id.AsSpan(5), out ulong uid))
             return ActionOutcome.Fail($"bad play id: {id}");
 
-        JsonElement? resolved = ResolveTarget(target, out string? targetError);
+        JsonElement? resolved = ResolveTarget(target, out string? targetError, out string? targetCode);
         if (targetError is not null)
-            return ActionOutcome.Fail(targetError);
+            return ActionOutcome.Fail(targetError, "failed", targetCode);
 
         var step = new SequenceStep { Uid = uid, Target = resolved };
         return PlayOne(step, $"play:{uid}");
     }
 
     /// <summary>target 语义 → 战斗序列目标语法（敌人 slot / none / first）。</summary>
-    private JsonElement? ResolveTarget(string? target, out string? error)
+    private JsonElement? ResolveTarget(string? target, out string? error, out string? code)
     {
         error = null;
+        code = null;
         if (string.IsNullOrWhiteSpace(target))
             return JsonSerializer.SerializeToElement("first");
 
@@ -375,12 +430,14 @@ public sealed class DecisionActions
             if (!snap.Ok)
             {
                 error = $"state read failed: {snap.Error}";
+                code = Codes.StateReadFailed;
                 return null;
             }
             EnemySnapshot? enemy = snap.Enemies.FirstOrDefault(e => e.Uid == uid && e.Alive);
             if (enemy is null)
             {
                 error = $"target enemy {uid} not alive";
+                code = Codes.TargetNotFound;
                 return null;
             }
             return JsonSerializer.SerializeToElement(enemy.Slot);
@@ -389,7 +446,6 @@ public sealed class DecisionActions
         // 兼容直接给 slot 或 low-hp 等策略名。
         return JsonSerializer.SerializeToElement(target);
     }
-
     private ActionOutcome PlayOne(SequenceStep step, string label)
     {
         SequenceResult result = _sequence.Play(new SequenceRequest
@@ -408,9 +464,12 @@ public sealed class DecisionActions
             Ok = result.Ok,
             Error = result.Ok ? null : (first.Reason ?? result.Error),
             Status = first.Status,
+            Code = first.Code,
             Reason = first.Reason,
             ScreenBefore = "combat",
             ScreenAfter = result.FinalState is { InCombat: false } ? "combat_post" : "combat",
+            // 战斗步的 status 是 played/ended/failed，不在任何白名单里；InputSent 只能由生产端声明。
+            InputSent = first.InputSent,
         };
     }
 }

@@ -22,12 +22,15 @@
 | `POST /api/act` | **语义动作** `{"id":...}` | 决策 |
 | `POST /api/action/play-sequence` | 批量顺序出牌 | 执行 |
 | `POST /api/action/*` | 旧版单步动作（pick-reward / skip-rewards / ...） | 执行 |
+| `GET /api/card-text` | 按需查卡牌 title/description（含变量替换） | 辅助 |
+| `GET /api/text` | 按需按 loc key 查任意表文本（遗物/药水/能力/事件/卡牌） | 辅助 |
 
 **屏 → 契约**
 
 | `screen` | `/api/run` 负载 | `observe.phase` | 动作 id |
 | --- | --- | --- | --- |
 | `combat` | `combat` | `combat` | `play:<uid>` / `endturn` / `potion:use:<slot> [target]` / `potion:discard:<slot>` |
+| `combat`（选择态） | `handSelect` | `hand_select` | `select:<uid>` / `select:slot:<N>` / `select:confirm` / `select:cancel` |
 | `map` | `map` | `map_choice` | `map:<col>,<row>` |
 | `rewards` | `rewards` | `reward_choice` | `reward:<type>:<i>` / `skip` |
 | `card_reward` | `cardReward` | `card_choice` | `card:<i>` |
@@ -57,8 +60,8 @@
     {
       "slot": 0,                  // 当前手牌序号 = 数字键 1..9,0 的映射（slot0→键1）
       "uid": 140234567890,        // 托管对象地址，作为跨回合/跨抽牌的稳定实例 id
-      "id": "strike",             // 卡牌模型 id
-      "name": "打击",             // 本地化后的显示名（读不到就给 id）
+      "id": "STRIKE_IRONCLAD",    // 卡牌模型 id（ModelId.Entry）
+      "name": "STRIKE_IRONCLAD",  // 暂等于 id；中文名/描述走 GET /api/card-text（§23）
       "cost": 1,                  // 基础费用
       "currentCost": 1,           // 当前生效费用（临时减费/增费后）
       "target": "enemy",          // enemy | none | all（是否需要指定目标）
@@ -291,7 +294,9 @@ GameBridge pick-card-reward <i>  # POST /api/action/pick-card-reward
               "relics": [ { "id": "BURNING_BLOOD", "stack": 1 } ], "potions": [],
               "deckCount": 11, "deck": [ { "id": "STRIKE_IRONCLAD", "upgraded": false } ] },
   "run": { "seed": "642NHMBPKMXT", "actIndex": 0, "actFloor": 2, "netMode": "singleplayer" },
-  "stateVersion": -3831471501453552756,  // ★ act 时带回它：世界变了就直接 stale_choice（§9.4）
+  "stateVersion": "0x8f3a1c0d5e7b9a2",   // ★ 字符串；act 时原样带回，世界变了直接 stale_choice（§9.4）
+  "stateVersionNumber": -3831471501453552756,  // 过渡期冗余，下一轮删
+  "code": null,               // 失败码（§9.5）；ok=true 时为 null
   "screen": "rewards"         // 调试用，决策层忽略
 }
 ```
@@ -364,6 +369,9 @@ POST /api/act {"id":"endturn"}
 | `stale_choice` | id 指向的实体消失，或世界已变（version 落后） | 否 | 丢弃该选择，重读后重选 |
 | `failed` | 真错误（id 非法 / 参数错 / 附加断开） | 否 | 报错或重读 |
 
+`applied` 那一行里的 `clicked` / `selected` / `played` / `confirmed` / `opened` 等**都是 `applied` 的具体动词**
+（同一语义、只是更具体），循环只需判断 `ok=true`，不必枚举动词。
+
 ### 9.2 声明的转换（不再用"任何变化都算成功"）
 
 每个动作都声明一个可观测的 postcondition（`src/Actions/ExpectedTransitions.cs`），点完只认它：
@@ -386,14 +394,37 @@ POST /api/act {"id":"endturn"}
 
 ### 9.4 stateVersion（防"拿着旧选择乱点"）
 
-`/api/observe` 返回单调 `stateVersion`（屏幕/房间/轮次/奖励集/菜单层/选中角色… 的摘要）。
-`act` 可带上它：`{"id":"...","version":<stateVersion>}`，版本不符直接 `stale_choice` 并附最新 `state`，不点空一次。
-`act` 成功/未验证/过期时都会把最新决策视图放在 `state` 里，循环可以直接用它做下一轮，不必额外读。
+`/api/observe` 返回 `stateVersion`（屏幕/房间/轮次/奖励集/菜单层/选中角色/手牌 slot+uid 的 FNV 摘要，截到 53 位，
+保证在 JS 安全整数范围内）。它**不单调**，只做相等比较。
+
+- **对外是字符串**（形如 `"0xbaa680afa8d7f"`）：53 位值用 JSON number 输出会被 JS 丢精度，回传后必然误判 stale。
+- 过渡期同时给 `stateVersionNumber`（同值 number），下一轮移除；新代码请只用字符串。
+- `act` 可带上它：`{"id":"...","version":"0xbaa680afa8d7f"}`（十进制也接受），版本不符直接 `stale_choice`
+  并附最新 `state`，不点空一次；版本串解析不了 → `code:"bad_version"`。
+- `act` 成功/未验证/过期时都会把最新决策视图放在 `state` 里，循环可以直接用它做下一轮，不必额外读。
 
 校验点（防调用方拿过期 id 乱点）：
 - `reward:<type>:<index>` 会核对当前项的类型与 `clickable`，不匹配直接 `stale_choice`；
 - `play:<uid>` 会核对 uid 仍在手牌、目标敌人仍存活；
 - 相位不符（如奖励屏发 `card:0`）直接 `stale_choice`，不猜。
+
+### 9.5 失败码 `code`（程序分支用，`reason` 给人看）
+
+`/api/act` 与 `/api/observe` 都带 `code`（成功时为 `null`）。当前字典：
+
+| code | 适用 | 循环应该做什么 |
+|---|---|---|
+| `game_process_missing` | 找不到游戏进程/窗口（游戏没开或已退出） | 等待，不重试动作 |
+| `window_focus_failed` | 窗口在后台且抢不到前台，输入被安全阀拒绝 | 等待（别的窗口占着前台） |
+| `not_on_screen` | 当前不在该动作要求的屏（含 `hand_select` 已结束） | 重读，丢弃该选择 |
+| `target_not_found` | target 敌人/卡牌/选项不存在、已死、无坐标 | 重读后重选 |
+| `verify_failed` | 输入已发出但没观测到声明的转换（`applied_but_unverified`） | **重读**，绝不重点 |
+| `selection_full` | 选择数量已达上限 | 改选 confirm 或取消 |
+| `already_selected` | 这张牌已在已选集合里 | 丢弃该选择 |
+| `bad_version` | 调用方给的 `version` 解析不了 | 用最新 `stateVersion` 重发 |
+| `state_read_failed` | 已附加到进程但读取报错 | 重读；持续失败按附加断开处理 |
+
+未归类的失败 `code` 为 `null`，此时按 `status` 分支即可。
 
 **回合纪律**：`play:*` / `endturn` 只在 `playerTurn=true` 时发输入；`endturn` 以
 “轮次 `RoundNumber` 前进 **且进入 `Play` 阶段（`phase=3`）**”为成功标准（不是 `PlayerTurn` 翻转），
@@ -637,6 +668,60 @@ POST /api/act {"id":"endturn"}
 - 实测（Neow SCROLL_BOXES）：两组 → 选 `HEADBUTT+IRON_WAVE+RAMPAGE` → 确认 → 牌组 10→13、
   遗物 SCROLL_BOXES、回事件 → Proceed → map。
 
+### 17.2 战斗内手牌选择模式（`screen:"hand_select"`，实测 v0.114）
+
+触发来源：`CardSelectCmd.FromHand`（如 `PHOTON_CUT`「选择一张手牌放到抽牌堆顶」）。
+它**没有 overlay、没有网格**，而是 `NCombatRoom.Ui.Hand`（`NPlayerHand`）进入选择态；
+旧逻辑会把这种界面当成普通 `combat`，上层于是反复 `play:`，点击只会选中/取消手牌。
+
+读取路径：当前房间节点 → `<Ui>k__BackingField` → `<Hand>k__BackingField`。
+房间既可能是 `NCombatRoom`，也可能是**事件房内嵌战斗**（`NEventRoom._eventContainer._currentScene`
+→`NCombatEventLayout.<EmbeddedCombatRoom>k__BackingField`），两种情况 `roomKind` 会区分：
+
+```jsonc
+"handSelect": {
+  "mode": "simple_select",        // simple_select | upgrade_select（_currentMode 2/3）
+  "modeCode": 2,
+  "minSelect": 1,
+  "maxSelect": 1,
+  "prefsRead": true,              // false 时下面两个约束字段不可信
+  "requireManualConfirmation": false,
+  "cancelable": false,
+  "selectedCount": 0,
+  "selectedUids": [],
+  "confirmEnabled": false,        // NConfirmButton._isEnabled，选够 minSelect 才为 true
+  "confirmScreen": null,          // 按钮中心（客户区），未滑出时为 null
+  "cancelScreen": null,           // 仅 cancelable 时给（backstop 中心）
+  "roomKind": "combat",           // combat | event
+  "layoutExact": true,            // holder 容器子节点数 == 手牌 - 已选，坐标可信
+  "cards": [
+    { "index": 0, "slot": 0, "uid": 2388551780488, "id": "DEFEND_REGENT", "upgraded": false,
+      "selected": false, "screen": { "x": 700, "y": 902 }, "visible": null }
+  ]
+}
+```
+
+- 候选顺序 = `NPlayerHand.CardHolderContainer` 的**原生子节点顺序**（= 牌堆顺序去掉已被选走的 holder）；
+  `slot` 与 `/api/state` 的 `hand[].slot` 同源，`uid` 是卡牌实例地址，`index` 是它在 `cards[]` 里的位置。
+- `screen` 是 holder 命中区（`%Hitbox`）中心。`layoutExact=false` 时一律 `null`——**不猜坐标**；
+  此时该选项 `enabled=false`（`interactive=false`），动作返回 `not_ready`，等下一轮重读即可。
+- `visible` 目前**恒为 `null`**：原生 `CanvasItem.visible` 位尚未标定（见 `unified-state-recommendations.md` D3）。
+  `null` ≠ 可选，过滤型选牌请按 `uid` 选并依赖服务端的 uid 级校验。
+- 观察视图：`phase:"hand_select"`，选项 `select:<uid>`（`data` 带 `index/slot/uid/upgraded/selected/min/max`），
+  `confirmEnabled` 时 `also` 里出现 `select:confirm`，`cancelable` 时出现 `select:cancel`。
+- 动作：
+  - `{"id":"select:<uid>"}` 点该手牌 holder；`{"id":"select:slot:<N>"}`（旧格式 `select:<N>`，N≤9）
+    按 hand 槽位选，内部解析成 uid 后走同一条点击路径。
+  - **不用数字键**：数字键取的是 `ActiveHolders`（= 可见 holder），带过滤的选牌会让下标左移，静默选错牌
+    （v0.114 `NPlayerHand._UnhandledInput` L1443-1491）。点 holder 命中区没有这个偏移问题。
+  - 点击后**必须回读 `_selectedCards`**：新增项 == 目标 uid → `selected`；新增项不是它 →
+    `failed`（`code:verify_failed`，`reason` 里给 `expected uid X / actual uid Y`）；一条都没新增 →
+    `applied_but_unverified`。**绝不因为"点了就报成功"**。
+  - 选满 `maxSelect` 自动点确认 → `selected_and_confirmed`。
+  - `{"id":"select:confirm"}` 单独确认；`{"id":"select:cancel"}` 右键点 backstop 退出（仅 `cancelable` 时给）。
+- 实测（PHOTON_CUT，min=max=1，改造前用数字键）：`select:1` → `selected_and_confirmed`，screen 回 `combat`。
+- **待实机复核**：holder 点击路径（改造后）与 `select:cancel` 的取消入口都还没在真实过滤型选牌界面里跑过。
+
 ## 18. 药水（P4 已落地）
 
 `/api/run` 常驻附带 `potionSlots`（读 `run.<GlobalUi>` → `TopBar.<PotionContainer>` → `_holders`）：
@@ -801,7 +886,158 @@ POST /api/act {"id":"endturn"}
   `timeline` / `compendium` 的可见性由 Epoch 解锁进度决定，且与开局无关，**故意不暴露**。
 - 角色按钮顺序 = `NCharacterSelectScreen._charButtonContainer` 子节点顺序（= `ModelDb.AllCharacters` 顺序 + 末尾随机按钮），
   角色 id / 锁定 / 选中 / 随机都从 `NCharacterSelectButton` 托管字段读，不靠顺序硬编码。
-- 子菜单开合有滑入动画：动作成功后执行层固定等 250ms 再返回，调用方拿到的下一个 `observe` 是稳定态。
+- 子菜单开合有滑入动画：动作成功判定只认"层转换已发生"（`Expected.MenuLayerIs` 等声明式转换），
+  不等固定毫秒；未观察到目标层时返回 `applied_but_unverified` + `retryAfterMs`。
 
 **拒绝文案**：`not on a main menu screen (screen=...)`、`menu button 'X' is not available on layer 'Y'`、
 `menu button 'X' is hidden/disabled`、`not on character select screen`、`embark is disabled (selected=none)`。
+
+## 23. GET /api/card-text — 卡牌 title / description（按需查）
+
+文本不在快照里带（`/api/observe` 是循环每轮都调的，不能让每张手牌背上几十到上百字的描述）。
+需要文本时按需查这一个端点；桥进程内缓存整张本地化表，同一张表只解析一次。
+
+### 23.1 请求
+
+```
+GET /api/card-text?id=BASH
+GET /api/card-text?ids=STRIKE_IRONCLAD,DEFEND_IRONCLAD&lang=eng
+GET /api/card-text?uid=2204151181880                       # 从手牌实例读变量（推荐）
+GET /api/card-text?uid=0x20131a5d290&vars=Block:99         # 十六进制地址 + 手工覆盖
+GET /api/card-text?id=BASH&raw=1                           # 保留 BBCode、不降级图标
+```
+
+| 参数 | 说明 |
+|---|---|
+| `id` / `ids` | 卡牌模型 id（`ModelId.Entry`，如 `STRIKE_IRONCLAD`）；`ids` 用逗号分隔，也可重复传 `id`。大小写不敏感 |
+| `uid` | 卡牌实例的托管地址（十进制或 `0x` 十六进制），可重复；从实例读 `_dynamicVars` 得到当前生效数值 |
+| `lang` | 覆盖语言（`eng`/`zhs`/...，必须在 PCK 内，否则报错）；不传则用活体 `LocManager.Language` |
+| `upgraded` | `1`/`true` 时按升级态取 `{IfUpgraded:show:升级值\|未升级值}` 分支 |
+| `raw` | `1`/`true` 时不剥 BBCode、不做图标降级，返回接近原文的文本 |
+| `vars` | 手工变量，`Damage:12,Block=5`（`:` 与 `=` 都支持）；**优先级高于实例读到值** |
+
+`id` 与 `uid` 可同时传；返回的 `texts` 顺序 = 先 `id`（按请求顺序）再 `uid`（按请求顺序），一一对应。
+
+### 23.2 响应
+
+```jsonc
+{
+  "ok": true,
+  "error": null,
+  "lang": "zhs",
+  "langSource": "process",        // process=活体 LocManager | param=请求指定 | default=读不到，回落默认
+  "upgraded": false,
+  "source": "pck",                // pck=离线 PCK 提取 | none=文本数据不可用
+  "texts": [
+    {
+      "id": "BASH",
+      "found": true,
+      "title": "痛击",
+      "titleKey": "BASH.title",
+      "descriptionKey": "BASH.description",
+      "descriptionTemplate": "造成{Damage:diff()}点伤害。\n给予{VulnerablePower:diff()}层[gold]易伤[/gold]。",
+      "description": "造成12点伤害。\n给予3层易伤。",
+      "variables": { "Damage": "12", "VulnerablePower": "3" },
+      "missing": [],
+      "textPartial": false
+    }
+  ]
+}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `title` | 本地化标题（`cards` 表 + `<ID>.title`） |
+| `descriptionTemplate` | 原始模板：变量未替换、BBCode 未剥。出问题时用它自证 |
+| `description` | 可读文本：变量已替换；默认剥 BBCode 并把图标降级成文字 |
+| `variables` | 本次实际用于替换的变量（实例变量 + 手工 vars + 内置） |
+| `missing` | 未能解析的占位符原文（如 `Damage:diff()`）。非空即 `textPartial=true` |
+| `textPartial` | 文本不完整（有 missing，或缺 title/description）。**调用方不要把它当完整卡面** |
+
+**变量来源优先级**：`vars`（请求显式） > 卡牌实例 `_dynamicVars._vars`（取 `_previewValue`，即含 buff 修正的当前生效值；为 0 时回落到 `_baseValue`） > 游戏内置常量。
+
+**内置常量**：`IfUpgraded`（由 `upgraded` 决定）、`singleStarIcon`=`★`、`singleEnergyIcon`=`⚡`。
+
+**formatter 降级表**（游戏侧是 SmartFormat.NET + 9 个自定义 formatter，桥内自实现子集）：
+
+| 模板写法 | 桥内输出 |
+|---|---|
+| `{Damage:diff()}` / `{Var:inverseDiff()}` / `{Var:n}` | 数值本身（染色随 BBCode 一起丢弃） |
+| `{Energy:energyIcons()}` | `N点能量`（游戏是能量图标，这里是可读降级） |
+| `{Stars:starIcons()}` | `N点星能` |
+| `{IfUpgraded:show:升级值\|未升级值}` | 按 `upgraded` 选一支；可只给一支（另一支为空）；分支内可嵌套占位符并递归展开 |
+| `{Var:abs}` | 绝对值 |
+| 未知 formatter | 有值给值；无值保留原占位符并记 `missing` |
+| `[gold]…[/gold]`、`[sine]` 等 | 剥除标签保留正文；`[lb]`/`[rb]` 还原成 `[`/`]`；`raw=1` 时全部保留 |
+
+### 23.3 失败与边界
+
+- **本地化数据不可用**（PCK 缺失/版本不符/自校验失败）：`ok=false` + `error`，`source="none"`，`texts` 为空。绝不返回空白文本冒充成功。
+- **id 不存在**：单条 `found=false`，整体仍 `ok=true`（"这张牌没有文本"是正常答案，不是接口失败）。
+- **uid 无效**（地址失效或不是卡牌对象）：该条 `found=false`，`error` 说明具体 uid；整体仍 `ok=true`。
+- **语言不在 PCK 内**：`ok=false` + 可用语种清单。
+- **缺 `id` 与 `uid`**：`ok=false` + `missing id or uid`。
+- 文本数据只读 PCK，**不写游戏目录**；语言码读活体 `LocManager.<Language>k__BackingField`（5 秒 TTL 缓存，避免每请求附加进程）。
+
+### 23.4 CLI
+
+```powershell
+dotnet exec GameBridge.dll cardtext BASH STRIKE_IRONCLAD --lang zhs
+dotnet exec GameBridge.dll cardtext BASH --upgraded --vars Damage:12,VulnerablePower:3
+dotnet exec GameBridge.dll cardtext --uid 0x20131a5d290
+dotnet exec GameBridge.dll cardtext BASH --pck "D:\Steam\steamapps\common\Slay the Spire 2\SlayTheSpire2.pck"
+```
+
+PCK 定位顺序：`--pck` → 运行中游戏的 exe 同目录 → 本机默认 Steam 路径。找不到即 `source=none`，不猜。
+
+## 24. GET /api/text — 任意表的 loc key 文本（按需查）
+
+卡牌以外的文本（遗物/药水/能力/事件选项）没有"模型 id → 文本"的通用入口，但都可以用 **loc key 直接查**。
+`/api/text` 就是这条通用通道：与 §23 共用同一份 PCK/LocStore 缓存（表级缓存，变量替换每次实时算）。
+
+事件选项 key 形态：`<EventId>.pages.<PageId>.options.<OptionId>.title` / `.description`（如
+`BIG_FISH.pages.INITIAL.options.FISH.title`）；遗物/药水/能力是 `<ModelId>.title` / `.description`。
+
+### 24.1 请求
+
+| 参数 | 说明 |
+|---|---|
+| `key` / `keys` | 必填，loc key；逗号分隔，两者可混用（同名参数保留全部值） |
+| `table` | `cards` / `relics` / `potions` / `powers` / `events` / `all`（默认 `all`，按此顺序先命中先返回） |
+| `lang` | 显式语言（`zhs`/`eng`…）；缺省用活体 `LocManager` 的当前语言 |
+| `raw` | `1`/`true` 保留 BBCode 标签与原始占位符 |
+| `vars` | 变量覆盖，格式同 §23（`Damage:12,Block=5`）。遗物/药水的数值型描述要它才 `found=true` |
+
+```
+GET /api/text?key=DIVINE_RIGHT.description&vars=Stars:1
+GET /api/text?keys=A,B&table=powers&lang=zhs
+```
+
+### 24.2 响应
+
+```jsonc
+{
+  "ok": true, "error": null,
+  "lang": "zhs", "langSource": "process",   // process | param | default
+  "source": "pck",
+  "texts": [
+    { "key": "DIVINE_RIGHT.description", "found": true, "table": "relics",
+      "text": "在每场战斗开始时，获得1点星能。", "missing": [], "textPartial": false }
+  ]
+}
+```
+
+- `found` = **key 存在且变量全部解析**；key 不存在时 `text=""`、`missing=[]`。
+- 变量没凑齐：`found=false`、`textPartial=true`、`text` 是模板（保留 `{X:formatter}` 原文）、`missing` 列出变量名。
+  **绝不编造数值**。
+- key 大小写不敏感兜底（精确命中优先；未命中时线性扫表），返回的 `key` 是表里的真实键名。
+- 未知 `table` → `ok=false` + 可用值清单（不静默退化成 `all`）。
+- 本地化不可用 / 语言不在 PCK 内 → `ok=false` + `error`（同 §23.3）。
+
+### 24.3 CLI
+
+```powershell
+dotnet exec GameBridge.dll text DIVINE_RIGHT.description --vars Stars:1
+dotnet exec GameBridge.dll text BIG_FISH.pages.INITIAL.options.FISH.title,LEAVE.title --table events
+dotnet exec GameBridge.dll text RITUAL_POWER.title --lang eng
+```

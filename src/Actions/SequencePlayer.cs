@@ -122,6 +122,10 @@ public sealed record StepResult
     public int? EnergyBefore { get; init; }
     public int? EnergyAfter { get; init; }
     public string? Reason { get; init; }
+    /// <summary>可判别的失败码（见 <see cref="Codes"/>）；成功或未归类时为 null。</summary>
+    public string? Code { get; init; }
+    /// <summary>该步是否真的发过输入（点击/按键）。由生产端声明，不从 status 反推。</summary>
+    public bool InputSent { get; init; }
 }
 
 /// <summary>play-sequence 响应。ok=所有步骤都成功执行（played/ended/dry-run）且未中止。</summary>
@@ -346,12 +350,13 @@ public sealed class SequencePlayer
         }
         catch (Exception e)
         {
-            // 输入安全阀拒绝（切不到前台等）：记 failed，尝试清理后按 stopOnFail 处理。
+            // 输入安全阀拒绝（切不到前台/窗口丢失）：记 failed，尝试清理后按 stopOnFail 处理。
             TryCancel();
             return new StepResult
             {
                 Step = index,
                 Status = "failed",
+                Code = (e as InputRejectedException)?.Code,
                 Uid = card.Uid,
                 Card = card.Id,
                 EnergyBefore = energyBefore,
@@ -374,6 +379,7 @@ public sealed class SequencePlayer
                 Card = card.Id,
                 EnergyBefore = energyBefore,
                 Reason = "verify read failed: " + (after.Error ?? "unknown"),
+                InputSent = true,
             };
         }
         Track(seenUids, after);
@@ -398,6 +404,7 @@ public sealed class SequencePlayer
                 Card = card.Id,
                 EnergyBefore = energyBefore,
                 EnergyAfter = energyAfter,
+                InputSent = true,
             };
         }
 
@@ -412,6 +419,7 @@ public sealed class SequencePlayer
             EnergyBefore = energyBefore,
             EnergyAfter = energyAfter,
             Reason = "verify failed: card still in hand, energy unchanged" + (useClick ? ", target hp unchanged" : ""),
+            InputSent = true,
         };
     }
 
@@ -467,6 +475,21 @@ public sealed class SequencePlayer
                     Status = "ended",
                     EnergyBefore = energyBefore,
                     EnergyAfter = s.Player?.Energy,
+                    InputSent = true,
+                };
+            }
+            // 多人：按 E 只是把自己加进 PlayersReadyToEndTurn，轮次要等所有玩家都结束后才推进，
+            // 所以这里不能用"轮次前进"验证，否则每回合都会误报 10 秒超时。
+            if (s.LocalEndTurnReady && s.PlayerCount > 1)
+            {
+                return new StepResult
+                {
+                    Step = index,
+                    Status = "ended",
+                    EnergyBefore = energyBefore,
+                    EnergyAfter = s.Player?.Energy,
+                    Reason = "waiting for other players",
+                    InputSent = true,
                 };
             }
             if (!s.PlayerTurn)
@@ -485,6 +508,7 @@ public sealed class SequencePlayer
                     Status = "ended",
                     EnergyBefore = energyBefore,
                     EnergyAfter = s.Player?.Energy,
+                    InputSent = true,
                 };
             }
         }
@@ -497,6 +521,7 @@ public sealed class SequencePlayer
             EnergyBefore = energyBefore,
             Reason = $"end turn timeout ({EndTurnTimeoutMs}ms): round still {roundBefore}"
                      + (sawEnemyTurn ? " or Play phase not reached yet" : " (no reaction to end turn key)"),
+            InputSent = true,
         };
     }
 

@@ -38,6 +38,8 @@ public sealed class BridgeServer : IDisposable
     private readonly IRunStateReader? _run;
     private readonly RunActions? _runActions;
     private readonly DecisionActions? _decisions;
+    private readonly CardTextService? _cardText;
+    private readonly LocTextService? _text;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly JsonSerializerOptions _json = new()
@@ -45,11 +47,14 @@ public sealed class BridgeServer : IDisposable
         WriteIndented = false,
         // CombatSnapshot 等 record 属性是 PascalCase，契约要求 camelCase。
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        // 本地化文本是中文且含 +/ 等符号：UnsafeRelaxed 不做 HTML 安全转义，文本才可读。
+        // 本接口只给本机调用方（脚本/LLM），响应不直接拼进网页。
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
     private static readonly JsonSerializerOptions BodyJson = new() { PropertyNameCaseInsensitive = true };
 
     public BridgeServer(GameWindow window, InputSender input, GameActions actions, IStateReader state, int port,
-        IRunStateReader? run = null)
+        IRunStateReader? run = null, LocStore? loc = null)
     {
         _window = window;
         _input = input;
@@ -57,6 +62,8 @@ public sealed class BridgeServer : IDisposable
         _state = state;
         _sequence = new SequencePlayer(state, new GameActionsExecutor(actions, input, window));
         _run = run;
+        _cardText = loc is null ? null : new CardTextService(loc, state);
+        _text = loc is null ? null : new LocTextService(loc, state);
         _runActions = run is null ? null : new RunActions(run, input);
         _decisions = run is null
             ? null
@@ -218,9 +225,11 @@ public sealed class BridgeServer : IDisposable
         try
         {
             var path = request.Path;
+            var query = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             int q = path.IndexOf('?');
             if (q >= 0)
             {
+                ParseQuery(path[(q + 1)..], query);
                 path = path[..q];
             }
 
@@ -262,6 +271,8 @@ public sealed class BridgeServer : IDisposable
                             "POST /api/action/pick-reward",
                             "POST /api/action/skip-rewards",
                             "POST /api/action/pick-card-reward",
+                            "GET /api/card-text",
+                            "GET /api/text",
                         },
                     });
 
@@ -485,14 +496,23 @@ public sealed class BridgeServer : IDisposable
                     var args = ParseBody(request.Body);
                     string id = GetString(args, "id") ?? throw new ArgumentException("缺少 id");
                     string? target = GetString(args, "target");
-                    // 可选：调用方带上 observe 里的 stateVersion，世界变了就直接 stale_choice。
-                    long? version = args.TryGetValue("version", out JsonElement rawVersion)
-                                    && rawVersion.ValueKind == JsonValueKind.Number
-                                    && rawVersion.TryGetInt64(out long parsed)
-                        ? parsed
+                    // 可选：调用方带上 observe 里的 stateVersion（"0x…" 字符串或数字都接受），世界变了直接 stale_choice。
+                    string? version = args.TryGetValue("version", out JsonElement rawVersion)
+                        ? rawVersion.ValueKind switch
+                        {
+                            JsonValueKind.String => rawVersion.GetString(),
+                            JsonValueKind.Number => rawVersion.GetRawText(),
+                            _ => null,
+                        }
                         : null;
                     return (200, _decisions.Act(id, target, version));
                 }
+
+                case "/api/card-text":
+                    return (200, BuildCardText(query));
+
+                case "/api/text":
+                    return (200, BuildText(query));
 
                 case "/api/action/pick-reward":
                 {
@@ -500,7 +520,6 @@ public sealed class BridgeServer : IDisposable
                     int index = GetInt(args, "index") ?? throw new ArgumentException("缺少 index");
                     return (200, RequireRunActions().PickReward(index));
                 }
-
                 case "/api/action/skip-rewards":
                     return (200, RequireRunActions().SkipRewards());
 
@@ -523,6 +542,132 @@ public sealed class BridgeServer : IDisposable
 
     private RunActions RequireRunActions()
         => _runActions ?? throw new InvalidOperationException("run actions not configured (reader missing)");
+
+    // ---- GET /api/card-text -------------------------------------------------
+
+    /// <summary>
+    /// 按需查卡牌文本：文本来自 PCK（进程内缓存整张表），变量按实例实时替换。
+    /// 参数：id/ids（逗号分隔）、uid（可重复，十进制或 0x 十六进制）、lang、upgraded、raw、vars。
+    /// 缺 id 与 uid 报错；文本找不到返回 found=false，绝不编造。
+    /// </summary>
+    private CardTextResponse BuildCardText(Dictionary<string, List<string>> query)
+    {
+        if (_cardText is null)
+        {
+            return new CardTextResponse { Ok = false, Error = "loc store not configured", Source = "none" };
+        }
+
+        var ids = new List<string>();
+        foreach (string name in new[] { "id", "ids" })
+        {
+            if (!query.TryGetValue(name, out List<string>? values))
+            {
+                continue;
+            }
+
+            foreach (string value in values)
+            {
+                foreach (string part in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    ids.Add(part);
+                }
+            }
+        }
+
+        var uids = new List<ulong>();
+        if (query.TryGetValue("uid", out List<string>? uidValues))
+        {
+            foreach (string value in uidValues)
+            {
+                if (CardTextService.TryParseUid(value, out ulong addr))
+                {
+                    uids.Add(addr);
+                }
+            }
+        }
+
+        return _cardText.Query(new CardTextQuery
+        {
+            Ids = ids,
+            Uids = uids,
+            Lang = QueryOne(query, "lang"),
+            Upgraded = IsTrue(QueryOne(query, "upgraded")),
+            Raw = IsTrue(QueryOne(query, "raw")),
+            Vars = CardTextService.ParseVarSpec(QueryOne(query, "vars")),
+        });
+    }
+
+    private static string? QueryOne(Dictionary<string, List<string>> query, string name)
+        => query.TryGetValue(name, out List<string>? values) && values.Count > 0 ? values[0] : null;
+
+    // ---- GET /api/text ------------------------------------------------------
+
+    /// <summary>
+    /// 按 loc key 查任意表文本（事件选项/遗物/药水/能力/卡牌）。
+    /// 参数：key/keys（逗号分隔）、lang、table=cards|relics|potions|powers|events|all、raw、vars。
+    /// </summary>
+    private TextLookupResponse BuildText(Dictionary<string, List<string>> query)
+    {
+        if (_text is null)
+        {
+            return new TextLookupResponse { Ok = false, Error = "loc store not configured" };
+        }
+
+        var keys = new List<string>();
+        foreach (string name in new[] { "key", "keys" })
+        {
+            if (!query.TryGetValue(name, out List<string>? values))
+            {
+                continue;
+            }
+
+            foreach (string value in values)
+            {
+                foreach (string part in value.Split(',',
+                             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    keys.Add(part);
+                }
+            }
+        }
+
+        return _text.Query(new TextQuery
+        {
+            Keys = keys,
+            Lang = QueryOne(query, "lang"),
+            Table = QueryOne(query, "table") ?? "all",
+            Raw = IsTrue(QueryOne(query, "raw")),
+            Vars = CardTextService.ParseVarSpec(QueryOne(query, "vars")),
+        });
+    }
+
+    private static bool IsTrue(string? value)
+        => value is "1" || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>解析 URL query（a=b&amp;c=d），值做 URL 解码；同名键保留全部值。</summary>
+    private static void ParseQuery(string raw, Dictionary<string, List<string>> into)
+    {
+        foreach (string pair in raw.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = pair.IndexOf('=');
+            string key = eq < 0 ? pair : pair[..eq];
+            string value = eq < 0 ? "" : pair[(eq + 1)..];
+            key = Uri.UnescapeDataString(key.Replace('+', ' '));
+            value = Uri.UnescapeDataString(value.Replace('+', ' '));
+            if (key.Length == 0)
+            {
+                continue;
+            }
+
+            if (!into.TryGetValue(key, out List<string>? list))
+            {
+                list = new List<string>();
+                into[key] = list;
+            }
+
+            list.Add(value);
+        }
+    }
 
     /// <summary>日志里截断请求体，避免整段 JSON 刷屏。</summary>
     private static string Shorten(string? body, int max = 240)

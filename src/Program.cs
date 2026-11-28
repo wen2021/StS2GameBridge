@@ -10,6 +10,9 @@ var jsonOpts = new JsonSerializerOptions
 {
     WriteIndented = true,
     PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    // 本地化文本是中文且含 +/ 等符号：UnsafeRelaxed 不做 HTML 安全转义，CLI 输出才可读。
+    // 本程序输出给本机调用方（脚本/LLM），不直接拼进网页。
+    Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
 };
 var bodyJson = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
 
@@ -25,6 +28,8 @@ switch (command)
     case "serve":
     {
         int port = 5587;
+        string? pckPath = null;
+        string lang = "zhs";
         while (argIndex < args.Length)
         {
             switch (args[argIndex])
@@ -35,13 +40,24 @@ switch (command)
                 case "--dry":
                     input.DryRun = true;
                     break;
+                case "--pck":
+                    pckPath = args[++argIndex];
+                    break;
+                case "--lang":
+                    lang = args[++argIndex];
+                    break;
             }
             argIndex++;
         }
 
         window.Refresh();
         var stateReader = new ClrmdStateReader(window);
-        using var server = new BridgeServer(window, input, actions, stateReader, port, stateReader);
+        using LocStore loc = LocStore.Create(ResolvePckPath(pckPath), lang, out string? locError);
+        BridgeLog.Write(loc.Available
+            ? $"[loc] pck={loc.PckPath} lang={loc.Lang} 可用语种={string.Join('/', loc.Languages)}"
+            : $"[loc] 不可用: {locError}");
+
+        using var server = new BridgeServer(window, input, actions, stateReader, port, stateReader, loc);
         server.Start();
         Console.WriteLine("按 Ctrl+C 退出。");
         var exit = new ManualResetEventSlim();
@@ -255,11 +271,11 @@ switch (command)
             new MapActions(reader, input), new ScreenActions(reader, input));
 
         var rest = args.Skip(argIndex).ToList();
-        long? version = null;
+        string? version = null;
         int versionFlag = rest.IndexOf("--version");
-        if (versionFlag > 0 && versionFlag + 1 < rest.Count && long.TryParse(rest[versionFlag + 1], out long parsedVersion))
+        if (versionFlag > 0 && versionFlag + 1 < rest.Count)
         {
-            version = parsedVersion;
+            version = rest[versionFlag + 1];
             rest.RemoveRange(versionFlag, 2);
         }
 
@@ -322,7 +338,200 @@ switch (command)
         return result.Ok ? 0 : 1;
     }
 
+    case "cardtext":
+    {
+        var ids = new List<string>();
+        var uids = new List<ulong>();
+        string? lang = null;
+        string? pckPath = null;
+        string? varSpec = null;
+        bool upgraded = false, raw = false;
+        string? parseError = null;
+
+        while (argIndex < args.Length)
+        {
+            switch (args[argIndex])
+            {
+                case "--lang":
+                    lang = ++argIndex < args.Length ? args[argIndex] : null;
+                    break;
+                case "--pck":
+                    pckPath = ++argIndex < args.Length ? args[argIndex] : null;
+                    break;
+                case "--vars":
+                    varSpec = ++argIndex < args.Length ? args[argIndex] : null;
+                    break;
+                case "--uid":
+                {
+                    string? rawUid = ++argIndex < args.Length ? args[argIndex] : null;
+                    if (rawUid is not null && CardTextService.TryParseUid(rawUid, out ulong addr))
+                    {
+                        uids.Add(addr);
+                    }
+                    else
+                    {
+                        parseError = "无法解析 --uid: " + rawUid;
+                    }
+
+                    break;
+                }
+                case "--upgraded":
+                    upgraded = true;
+                    break;
+                case "--raw":
+                    raw = true;
+                    break;
+                default:
+                    foreach (string part in args[argIndex].Split(',',
+                                 StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        ids.Add(part);
+                    }
+
+                    break;
+            }
+
+            argIndex++;
+        }
+
+        if (parseError is not null)
+        {
+            Console.Error.WriteLine(parseError);
+            return 2;
+        }
+
+        if (ids.Count == 0 && uids.Count == 0)
+        {
+            Console.Error.WriteLine("用法: GameBridge cardtext <ID[,ID...]> [--uid 0xADDR] [--lang zhs] [--upgraded] [--raw] [--vars Damage:9] [--pck 路径]");
+            return 2;
+        }
+
+        using LocStore loc = LocStore.Create(ResolvePckPath(pckPath), "zhs", out _);
+        var reader = new ClrmdStateReader(window);
+        var service = new CardTextService(loc, reader);
+        var response = service.Query(new CardTextQuery
+        {
+            Ids = ids,
+            Uids = uids,
+            Lang = lang,
+            Upgraded = upgraded,
+            Raw = raw,
+            Vars = CardTextService.ParseVarSpec(varSpec),
+        });
+        Console.WriteLine(JsonSerializer.Serialize(response, jsonOpts));
+        return response.Ok ? 0 : 1;
+    }
+
+    case "text":
+    {
+        var keys = new List<string>();
+        string? lang = null;
+        string? table = null;
+        string? pckPath = null;
+        string? varSpec = null;
+        bool raw = false;
+
+        while (argIndex < args.Length)
+        {
+            switch (args[argIndex])
+            {
+                case "--lang":
+                    lang = ++argIndex < args.Length ? args[argIndex] : null;
+                    break;
+                case "--table":
+                    table = ++argIndex < args.Length ? args[argIndex] : null;
+                    break;
+                case "--pck":
+                    pckPath = ++argIndex < args.Length ? args[argIndex] : null;
+                    break;
+                case "--vars":
+                    varSpec = ++argIndex < args.Length ? args[argIndex] : null;
+                    break;
+                case "--raw":
+                    raw = true;
+                    break;
+                default:
+                    foreach (string part in args[argIndex].Split(',',
+                                 StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        keys.Add(part);
+                    }
+
+                    break;
+            }
+
+            argIndex++;
+        }
+
+        if (keys.Count == 0)
+        {
+            Console.Error.WriteLine("用法: GameBridge text <KEY[,KEY...]> [--table cards|relics|potions|powers|events|all] [--lang zhs] [--raw] [--vars Damage:9] [--pck 路径]");
+            return 2;
+        }
+
+        using LocStore loc = LocStore.Create(ResolvePckPath(pckPath), "zhs", out _);
+        var reader = new ClrmdStateReader(window);
+        var service = new LocTextService(loc, reader);
+        var response = service.Query(new TextQuery
+        {
+            Keys = keys,
+            Lang = lang,
+            Table = table ?? "all",
+            Raw = raw,
+            Vars = CardTextService.ParseVarSpec(varSpec),
+        });
+        Console.WriteLine(JsonSerializer.Serialize(response, jsonOpts));
+        return response.Ok ? 0 : 1;
+    }
+
     default:
-        Console.Error.WriteLine("命令: serve | status | capture | key | hold | click | select | play | endturn | state | enemies | piles | run | mapinfo | observe | act | pick-reward | skip-rewards | pick-card-reward | seq");
+        Console.Error.WriteLine("命令: serve | status | capture | key | hold | click | select | play | endturn | state | enemies | piles | run | mapinfo | observe | act | cardtext | text | pick-reward | skip-rewards | pick-card-reward | seq");
         return 2;
+}
+
+// ---- 本地化数据定位 ---------------------------------------------------------
+
+/// <summary>
+/// 定位 SlayTheSpire2.pck：显式参数 → 运行中游戏的 exe 同目录 → 本机默认 Steam 路径。
+/// 找不到返回 null（LocStore 会返回 Available=false，不编造文本）。
+/// </summary>
+static string? ResolvePckPath(string? explicitPath)
+{
+    if (!string.IsNullOrWhiteSpace(explicitPath))
+    {
+        return explicitPath;
+    }
+
+    try
+    {
+        foreach (var proc in System.Diagnostics.Process.GetProcessesByName("SlayTheSpire2"))
+        {
+            using (proc)
+            {
+                try
+                {
+                    string? exeDir = Path.GetDirectoryName(proc.MainModule?.FileName);
+                    if (exeDir is not null)
+                    {
+                        string candidate = Path.Combine(exeDir, "SlayTheSpire2.pck");
+                        if (File.Exists(candidate))
+                        {
+                            return candidate;
+                        }
+                    }
+                }
+                catch
+                {
+                    // 模块路径不可读（权限/进程刚退出）：继续尝试下一个来源。
+                }
+            }
+        }
+    }
+    catch
+    {
+        // 进程枚举失败：继续。
+    }
+
+    const string fallback = @"D:\Steam\steamapps\common\Slay the Spire 2\SlayTheSpire2.pck";
+    return File.Exists(fallback) ? fallback : null;
 }

@@ -15,6 +15,12 @@ public sealed record CombatSnapshot
     public bool PlayerTurn { get; init; }
     /// <summary>玩家回合阶段：None=0 Start=1 AutoPrePlay=2 Play=3 AutoPostPlay=4 End=5。</summary>
     public int Phase { get; init; }
+    /// <summary>本地玩家是否已点"结束回合"（多人下等队友时仍为 true）。</summary>
+    public bool LocalEndTurnReady { get; init; }
+    /// <summary>已结束回合的玩家数（CombatTurnState.PlayersReadyToEndTurn）。</summary>
+    public int PlayersReadyToEndTurn { get; init; }
+    /// <summary>玩家方人数（_allies 数量；单人=1）。</summary>
+    public int PlayerCount { get; init; }
     public PlayerSnapshot? Player { get; init; }
     public List<CardSnapshot> Hand { get; init; } = new();
     public List<EnemySnapshot> Enemies { get; init; } = new();

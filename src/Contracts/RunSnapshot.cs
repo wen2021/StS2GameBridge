@@ -42,6 +42,8 @@ public sealed record RunSnapshot
     public TreasurePayload? Treasure { get; init; }
     /// <summary>仅 screen==card_select 时附带：选卡屏（候选/已选/约束）。</summary>
     public CardSelectPayload? CardSelect { get; init; }
+    /// <summary>仅 screen==hand_select 时附带：战斗内手牌选择模式（NPlayerHand.SimpleSelect/UpgradeSelect）。</summary>
+    public HandSelectPayload? HandSelect { get; init; }
     /// <summary>顶栏药水槽 UI（槽位坐标；popup 打开时附带 Use/Discard 按钮坐标）。</summary>
     public List<PotionSlotInfo> PotionSlots { get; init; } = new();
     /// <summary>NTargetManager.IsInSelection：当前是否处于瞄准态（药水/指向卡等待目标）。</summary>
@@ -134,6 +136,8 @@ public sealed record RunCardInfo
 {
     public string Id { get; init; } = "";
     public bool Upgraded { get; init; }
+    /// <summary>卡牌实例地址（CardModel）；0 = 读不到。可直接查 /api/card-text?uid= 拿含数值的完整文本。</summary>
+    public ulong Uid { get; init; }
     /// <summary>候选/卡组卡牌的可点击中心（客户区）；无 UI 锚点则 null。</summary>
     public ScreenPoint? Screen { get; init; }
 }

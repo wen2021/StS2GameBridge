@@ -210,6 +210,16 @@ public sealed partial class ClrmdStateReader
         if (screen is "combat" or "combat_post" or "event_combat")
             snapshot = snapshot with { Combat = ReadCore() };
 
+        // 战斗内手牌选择模式（NPlayerHand.Mode.SimpleSelect/UpgradeSelect）没有 overlay，
+        // 之前会被当成普通 combat：上层于是反复 play:，点击只会选中/取消手牌。
+        // 这里把它单独成屏，出牌选项由 select:* 取代。
+        if (screen is "combat" or "event_combat")
+        {
+            HandSelectPayload? handSelect = ReadHandSelectPayload(roomNode, snapshot.Combat);
+            if (handSelect is not null)
+                snapshot = snapshot with { Screen = "hand_select", ScreenDetail = handSelect.Mode, HandSelect = handSelect };
+        }
+
         if (screen is "map" && mapScreen != 0)
             snapshot = snapshot with { Map = ReadMapPayload(mapScreen, state) };
 
@@ -567,9 +577,14 @@ public sealed partial class ClrmdStateReader
         }
 
         var items = new List<RewardItem>();
+        List<ulong> players = h.ReadListAddrs(h.ReadAddr(state, "_players"));
+        RunPlayer? me = players.Count > 0 ? ReadLocalPlayer(state, players) : null;
+        // 药水槽满时 PotionReward 仍可点（点了才弹替换界面），按游戏自己的 HasOpenPotionSlots
+        // 口径标成不可领，避免上层反复尝试选它。
+        bool potionsFull = me is not null && me.MaxPotionSlots > 0 && me.Potions.Count >= me.MaxPotionSlots;
         List<ulong> rewards = h.ReadListAddrs(h.ReadAddr(set, "<Rewards>k__BackingField"));
         for (int i = 0; i < rewards.Count; i++)
-            items.Add(ReadRewardItem(rewards[i], i, buttonByReward, depth: 0));
+            items.Add(ReadRewardItem(rewards[i], i, buttonByReward, potionsFull, depth: 0));
 
         ScreenPoint? proceed = null;
         if (rewardsScreen != 0)
@@ -591,7 +606,7 @@ public sealed partial class ClrmdStateReader
         };
     }
 
-    private RewardItem ReadRewardItem(ulong reward, int index, Dictionary<ulong, ulong> buttonByReward, int depth)
+    private RewardItem ReadRewardItem(ulong reward, int index, Dictionary<ulong, ulong> buttonByReward, bool potionsFull, int depth)
     {
         ClrReadHelper h = _helper!;
         string type = ShortTypeName(h.TypeOf(reward));
@@ -628,7 +643,11 @@ public sealed partial class ClrmdStateReader
                 item = item with { Relic = ReadModelEntry(h.ReadAddr(reward, "_relic")) };
                 break;
             case "PotionReward":
-                item = item with { Potion = ReadModelEntry(h.ReadAddr(reward, "<Potion>k__BackingField")) };
+                item = item with
+                {
+                    Potion = ReadModelEntry(h.ReadAddr(reward, "<Potion>k__BackingField")),
+                    Clickable = potionsFull ? false : item.Clickable,
+                };
                 break;
             case "SpecialCardReward":
                 item = item with { Card = ReadModelEntry(h.ReadAddr(reward, "_card")) };
@@ -640,7 +659,7 @@ public sealed partial class ClrmdStateReader
                 var children = new List<RewardItem>();
                 List<ulong> subRewards = h.ReadListAddrs(h.ReadAddr(reward, "_rewards"));
                 for (int i = 0; i < subRewards.Count; i++)
-                    children.Add(ReadRewardItem(subRewards[i], i, buttonByReward, depth + 1));
+                    children.Add(ReadRewardItem(subRewards[i], i, buttonByReward, potionsFull, depth + 1));
                 item = item with { Children = children };
                 break;
             }
@@ -705,6 +724,7 @@ public sealed partial class ClrmdStateReader
         {
             Id = ReadModelEntry(card),
             Upgraded = h.ReadInt(card, "_currentUpgradeLevel") > 0,
+            Uid = card,
         };
     }
 

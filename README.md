@@ -25,6 +25,8 @@
 | 决策视图 + 语义动作 | ✅ | `GET /api/observe`（phase + 选项 id，无坐标）/ `POST /api/act {"id":...}`：决策代码不碰页面细节 |
 | 地图有向图 + 选点 | ✅ | `GET /api/map`（70 节点/85 边，一份快照出全图）/ `act {"id":"map:3,6"}`（只点可走节点） |
 | 单步操作 | ✅ | select / play-at / endturn / confirm / cancel / map / keys |
+| 卡牌文本 | ✅ | `GET /api/card-text` / CLI `cardtext`：中文名 + 描述，离线读 PCK，变量按实例替换（已活体验证 zhs/eng） |
+| 任意文本 | ✅ | `GET /api/text` / CLI `text`：按 loc key 跨表查遗物/药水/能力/事件选项文本；变量没凑齐如实标 `textPartial` |
 | 找窗口 / 切前台 / 截屏 | ✅ | status / focus / capture |
 | 安全保护 | ✅ | 切不到前台**拒绝发送输入**；快照读失败拒绝执行；验证失败右键清理（不按 Escape，避免误开暂停菜单） |
 | 完整自动战斗 | ✅ | 两局活体联机局实测击杀（见下） |
@@ -57,6 +59,9 @@ dotnet ...GameBridge.dll enemies               # 敌人 + 屏幕坐标
 dotnet ...GameBridge.dll run                   # 全流程快照 JSON
 dotnet ...GameBridge.dll observe               # 决策视图（phase + 选项 id）
 dotnet ...GameBridge.dll act reward:gold:0     # 语义动作（act skip / act card:1 / act play:<uid> enemy:<uid>）
+dotnet ...GameBridge.dll cardtext BASH --lang zhs        # 卡牌中文名 + 描述（描述里变量保留占位符）
+dotnet ...GameBridge.dll cardtext --uid 0x20131a5d290    # 从手牌实例读变量，得到当前生效文本
+dotnet ...GameBridge.dll text DIVINE_RIGHT.description --vars Stars:1   # 任意 loc key（遗物/药水/能力/事件选项）
 dotnet ...GameBridge.dll pick-reward 0         # 领第 0 项奖励（重读定位+验证）
 dotnet ...GameBridge.dll skip-rewards          # 跳过整套奖励 / 点 proceed 退出
 dotnet ...GameBridge.dll pick-card-reward 1    # 选卡屏选第 1 张
@@ -240,6 +245,9 @@ POST /api/act                          {"id":"map:0,2"} / {"id":"reward:gold:0"}
                                        {"id":"relic:0"} / {"id":"relic:skip"}
                                        {"id":"game_over:continue"} / {"id":"game_over:main_menu"}
                                        {"id":"play":<cardUid>,"target":"enemy:<uid>"} / {"id":"endturn"}
+GET  /api/card-text?id=BASH             按需查卡牌中文名/描述（离线读 PCK，进程内缓存表）
+GET  /api/card-text?uid=<cardUid>       从手牌实例读 Damage/Block 等变量后替换，得到当前生效文本
+GET  /api/text?key=<locKey>&table=all   按 loc key 查任意表文本（cards/relics/potions/powers/events）
 ```
 
 ```jsonc
@@ -296,8 +304,15 @@ GameBridge/
     ClrmdStateReader.Run.cs      /api/run：D1~D10 屏幕判别 + run 元信息/玩家/房间/奖励/选卡/局终负载
     ClrmdStateReader.Screens.cs  事件/商店/休息/宝箱四屏读取（P3）
     ClrmdStateReader.Map.cs      /api/map：整张有向图
+    ClrmdStateReader.Loc.cs      活体语言码 + 卡牌实例动态变量（供 /api/card-text）
     ClrReadHelper.cs       底层读取助手（List/Dictionary/decimal/Nullable…）
     CardCatalog.cs         726 张卡属性目录（v0.114.0 反编译生成）
+  src/Loc/                 本地化文本（离线 PCK，按需查 + 进程内缓存）
+    PckArchive.cs          Godot 4 PCK v3 只读目录解析与单文件提取
+    LocStore.cs            语言表懒加载缓存（当前语言 → eng 回退）+ 卡牌文本组装 + 跨表 key 查询
+    LocFormat.cs           SmartFormat 子集（diff/show/energyIcons/starIcons）+ BBCode 剥除
+    CardTextService.cs     /api/card-text 与 CLI cardtext 的查询编排
+    LocTextService.cs      /api/text 与 CLI text：按 loc key 跨表查任意文本
   src/Actions/             决策视图与各屏动作
     ObserveView.cs         /api/observe：快照 → 决策视图（phase + 语义 option id，剥掉坐标）
     DecisionActions.cs     /api/act：语义 id → 执行层（校验相位/选项后调对应 Actions）
@@ -355,7 +370,8 @@ CLI 非 `serve` 命令只写文件、不回显，保证 stdout 只有结果 JSON
 3. **原生偏移绑定 Godot 4.5.1**：游戏更新引擎后需重新标定（`tools/NativeProbe` 可复现）。
 4. **全局 hook 未重放**：currentCost 含本地修正不含全局遗物修正；damage 是最近预览值而非结算值（实战误差极小）。
 5. **意图伤害读闭包基础值**：动态委托的怪读不到数值时给 0（类型仍准确）。
-6. **名称暂为 id**：本地化文本表后续可接（键规则已知：`cards` 表 + `ID.title`）。
+6. **快照里的卡牌名仍是 id**：高频快照不背本地化文本；中文名/描述按需查 `GET /api/card-text`（离线读 PCK，
+   变量按实例替换，`docs/bridge-state-api.md` §23）。遗物/药水/能力/事件选项的文本尚未接（TODO T13 剩余部分）。
 7. 多人局里读的是**本地玩家**视角（LocalContext.NetId 匹配）。
 8. **只读视图未输出内容**：`deck_view` / `card_pile` / `simple_cards_view` 只判别，不给牌列表（TODO T5）。
 9. **两屏待活体验证**：`relic_select`、`game_over` 已实现并单测，但当前局还没遇到真屏（TODO T2/T3）。

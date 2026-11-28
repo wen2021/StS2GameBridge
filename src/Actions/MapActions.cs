@@ -61,11 +61,13 @@ public sealed class MapActions
         return new ActionOutcome
         {
             Ok = false,
-            Status = "unverified",
+            Status = "applied_but_unverified",
             Reason = "map did not start traveling after click",
             ScreenBefore = "map",
             ScreenAfter = "map",
             ClickedAt = at,
+            RetryAfterMs = PollIntervalMs,
+            InputSent = true,
         };
     }
 
@@ -77,5 +79,6 @@ public sealed class MapActions
         ScreenAfter = null,
         ClickedAt = at,
         Reason = null,
+        InputSent = true,
     };
 }

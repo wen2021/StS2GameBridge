@@ -43,13 +43,28 @@ public sealed record ObserveSnapshot
     /// <summary>phase==menu / character_select 时的主菜单层信息（无坐标）。</summary>
     public ObserveMenu? Menu { get; init; }
 
-    /// <summary>staleness token：act 时带回它，世界已变则直接 stale_choice（不点空一次）。</summary>
-    public long? StateVersion { get; init; }
+    /// <summary>
+    /// staleness token：act 时原样带回，世界已变则直接 stale_choice（不点空一次）。
+    /// **字符串（"0x…"）**：内部是 53 位哈希，用 JSON number 输出会被 JS 丢精度，原样回传必然 stale。
+    /// </summary>
+    public string? StateVersion { get; init; }
+
+    /// <summary>与 <see cref="StateVersion"/> 同值的数值形式（过渡期保留一轮；新调用方请用字符串）。</summary>
+    public long? StateVersionNumber { get; init; }
+
+    /// <summary>可判别的失败码（见 <see cref="Codes"/>）；ok=true 时为 null。</summary>
+    public string? Code { get; init; }
 
     /// <summary>调试用：底层屏幕枚举，决策层应忽略。</summary>
     public string? Screen { get; init; }
 
-    public static ObserveSnapshot Failure(string error) => new() { Ok = false, Error = error, Phase = "unknown" };
+    public static ObserveSnapshot Failure(string error, string? code = null) => new()
+    {
+        Ok = false,
+        Error = error,
+        Code = code,
+        Phase = "unknown",
+    };
 }
 
 public sealed record ObserveOption
@@ -81,6 +96,8 @@ public sealed record ObserveCard
 {
     public string Id { get; init; } = "";
     public bool Upgraded { get; init; }
+    /// <summary>卡牌实例地址（0 = 读不到）。可用于 /api/card-text?uid= 查当前数值文本。</summary>
+    public ulong Uid { get; init; }
 }
 
 /// <summary>决策视图的战斗数值：够做费用/牌堆/修正规划，不含手牌与敌人详情（那些在 options/targets）。</summary>
@@ -112,6 +129,8 @@ public sealed record MapGraphNode
     public int Col { get; init; }
     public int Row { get; init; }
     public string Type { get; init; } = "";
+    /// <summary>游戏点状态：Travelable | Traveled | Untravelable | None（None 多为读不到，别当可走）。</summary>
+    public string State { get; init; } = "";
     public bool Reachable { get; init; }
     public bool Visited { get; init; }
     public List<string> Children { get; init; } = new();
@@ -135,19 +154,47 @@ public static class ObserveView
     public static ObserveSnapshot Build(RunSnapshot run)
     {
         ObserveSnapshot snap = BuildPhase(run);
+        long? version = run.Ok ? Version(run) : null;
         return snap with
         {
             // 过渡态/未支持/没有可执行动作 → 不可交互。调用方只看这一个字段，不必自己推断时序。
             Interactive = snap.Ok && !snap.Waiting && snap.Supported
                           && (snap.Options.Any(o => o.Enabled) || snap.Also.Any(o => o.Enabled)),
-            StateVersion = run.Ok ? Version(run) : null,
+            StateVersion = version is { } v ? StateVersionHex(v) : null,
+            StateVersionNumber = version,
         };
+    }
+
+    /// <summary>版本号 → 十六进制字符串（与 <see cref="ParseVersion"/> 对称）。</summary>
+    public static string StateVersionHex(long version) => "0x" + version.ToString("x");
+
+    /// <summary>解析调用方带回的版本号：支持 "0x…" 十六进制与十进制；空/非法返回 null。</summary>
+    public static long? ParseVersion(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        string s = text.Trim();
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            return ulong.TryParse(s[2..], System.Globalization.NumberStyles.HexNumber, null, out ulong hex)
+                ? (long)(hex & ((1UL << 53) - 1))
+                : null;
+        }
+
+        return long.TryParse(s, out long dec) ? dec : null;
     }
 
     private static ObserveSnapshot BuildPhase(RunSnapshot run)
     {
         if (!run.Ok)
-            return ObserveSnapshot.Failure(run.Error ?? "run read failed");
+        {
+            // 附加失败 ≠ 读取失败：前者说明游戏没开/已退出，调用方应该等而不是重试动作。
+            return ObserveSnapshot.Failure(run.Error ?? "run read failed",
+                run.Attached ? Codes.StateReadFailed : Codes.GameProcessMissing);
+        }
 
         // 过渡优先：此刻任何屏幕结论都不可信。
         if (run.Flags.Transition)
@@ -157,6 +204,8 @@ public static class ObserveView
         {
             case "combat":
                 return BuildCombat(run);
+            case "hand_select":
+                return BuildHandSelect(run);
             case "combat_post":
                 return Waiting(run, "combat_post", 400);
             case "rewards":
@@ -339,18 +388,17 @@ public static class ObserveView
         };
     }
 
-    /// <summary>
-    /// staleness token：屏幕/房间/轮次/奖励集/菜单层/选中角色 任一变化即变。
+    /// <summary>staleness token：屏幕/房间/轮次/奖励集/菜单层/选中角色 任一变化即变。
     /// 它不是"一致性证明"（只读 + 不挂起做不到原子快照），而是"世界有没有变"的廉价信号：
     /// 循环拿着旧 version 来 act 时，可以直接判 stale_choice，不必先点空一次。
-    /// </summary>
+    /// 对外以十六进制字符串输出（见 <see cref="StateVersionHex"/>），避免 JS 53 位精度问题。</summary>
     public static long Version(RunSnapshot run)
     {
         var parts = new List<string> { run.Screen, run.ScreenDetail ?? "" };
         if (run.Combat is { } c)
         {
             parts.Add($"c:{c.Turn}/{c.Phase}/{c.InCombat}");
-            parts.Add($"h:{string.Join(",", c.Hand.Select(x => x.Slot))}");
+            parts.Add($"h:{string.Join(",", c.Hand.Select(x => $"{x.Slot}:{x.Uid}"))}");
             parts.Add($"e:{string.Join(",", c.Enemies.Select(x => $"{x.Uid}={x.Hp}"))}");
             parts.Add($"p:{c.Player?.Hp}/{c.Player?.Energy}/{c.Player?.Block}");
         }
@@ -388,7 +436,9 @@ public static class ObserveView
             hash ^= ch;
             hash *= prime;
         }
-        return unchecked((long)hash);
+        // 只做相等比较：截到 53 位保证 JSON 数字在 JS 安全整数范围内，否则 JS 丢精度后回传必不等 →
+        // 永久 stale_choice（动作全被拒）。
+        return (long)(hash & ((1UL << 53) - 1));
     }
 
     private static ObserveMenu MenuInfo(MenuPayload menu) => new()
@@ -417,7 +467,7 @@ public static class ObserveView
             Relics = p.Relics,
             Potions = p.Potions,
             DeckCount = p.DeckCount,
-            Deck = p.Deck.Select(c => new ObserveCard { Id = c.Id, Upgraded = c.Upgraded }).ToList(),
+            Deck = p.Deck.Select(c => new ObserveCard { Id = c.Id, Upgraded = c.Upgraded, Uid = c.Uid }).ToList(),
         };
     }
 
@@ -458,8 +508,17 @@ public static class ObserveView
         CombatSnapshot? combat = run.Combat;
         if (combat is null || !combat.InCombat)
             return Waiting(run, "combat_loading", 300);
+        // 本地角色已死：多人局进入观战（等队友打完或整局结束），不给任何动作；
+        // 单人局一般会直接进局终屏，这里只是兜底，避免被当成"还能出牌"。
+        if (combat.Player is { Hp: <= 0 })
+            return Waiting(run, "player_dead", 2000);
         if (!combat.PlayerTurn)
             return Waiting(run, "not_my_turn", 300);
+        // 多人：自己已结束回合、队友还在出牌。此时本地 phase 仍是 Play，
+        // 若继续给 play: 选项，上层会反复出牌/反复点结束回合（游戏端已不再接受）。
+        // 单人时 ready 立刻等于总人数，不会命中这条。
+        if (combat.LocalEndTurnReady && combat.PlayersReadyToEndTurn < combat.PlayerCount)
+            return Waiting(run, "waiting_other_players", 400);
         // 玩家回合但还没进 Play（抽牌/自动结算阶段）：用游戏自己的 PlayerTurnPhase 判定。
         // 实测 phase=1(Start) 时手牌可能已经 5 张，所以"手牌非空"不能当就绪条件；
         // 只有 phase=3(Play) 才是真正可出牌，这也避免了靠固定毫秒数猜动画。
@@ -526,6 +585,75 @@ public static class ObserveView
                     Powers = combat.Player.Powers,
                 },
             Also = new List<ObserveOption> { new() { Id = "endturn", Kind = "endturn", Label = "endTurn" } },
+            Player = Me(run),
+            Run = run.Run,
+            Screen = run.Screen,
+        };
+    }
+
+    /// <summary>
+    /// 手牌选择模式（选择一张手牌放到抽牌堆顶/升级/移除等）：
+    /// 选项 id = select:&lt;uid&gt;（uid 与 /api/state 的 hand[].uid 同源）；选够后 also 出现 select:confirm。
+    /// 不用槽位做 id：被选走的牌会离开候选列表，槽位会漂移；uid 是实例地址，恒定。
+    /// </summary>
+    private static ObserveSnapshot BuildHandSelect(RunSnapshot run)
+    {
+        HandSelectPayload? hs = run.HandSelect;
+        // 候选为空不一定是"没加载完"：选满（或多选模式下把所有候选都选走）时候选会清空但确认仍可点，
+        // 所以只有"没有候选 且 没有确认/取消可用"才判定为加载中。
+        bool hasAction = hs is not null
+                         && ((hs.ConfirmEnabled && hs.ConfirmScreen is not null)
+                             || (hs.Cancelable && hs.CancelScreen is not null));
+        if (hs is null || (hs.Cards.Count == 0 && !hasAction))
+            return Waiting(run, "hand_select_loading", 200);
+
+        var options = new List<ObserveOption>();
+        foreach (HandSelectCardInfo card in hs.Cards)
+        {
+            options.Add(new ObserveOption
+            {
+                Id = $"select:{card.Uid}",
+                Kind = "card",
+                Label = card.Id,
+                // 没有坐标 = 现在点不到（holder 容器与手牌没对齐），不要给"可点"的假象。
+                Enabled = !card.Selected && card.Screen is not null,
+                Data = new Dictionary<string, object?>
+                {
+                    ["index"] = card.Index,
+                    ["slot"] = card.Slot,
+                    ["uid"] = card.Uid,
+                    ["upgraded"] = card.Upgraded,
+                    ["selected"] = card.Selected,
+                    ["minSelect"] = hs.MinSelect,
+                    ["maxSelect"] = hs.MaxSelect,
+                },
+            });
+        }
+
+        var also = new List<ObserveOption>();
+        if (hs.ConfirmEnabled && hs.ConfirmScreen is not null)
+            also.Add(new ObserveOption { Id = "select:confirm", Kind = "confirm", Label = "confirmSelection" });
+        if (hs.Cancelable && hs.CancelScreen is not null)
+            also.Add(new ObserveOption { Id = "select:cancel", Kind = "cancel", Label = "cancelSelection" });
+
+        CombatSnapshot? combat = run.Combat;
+        return new ObserveSnapshot
+        {
+            Ok = true,
+            Phase = "hand_select",
+            Options = options,
+            Also = also,
+            Combat = combat?.Player is null
+                ? null
+                : new ObserveCombat
+                {
+                    Turn = combat.Turn,
+                    Phase = combat.Phase,
+                    Energy = combat.Player.Energy,
+                    MaxEnergy = combat.Player.MaxEnergy,
+                    Piles = combat.Piles,
+                    Powers = combat.Player.Powers,
+                },
             Player = Me(run),
             Run = run.Run,
             Screen = run.Screen,
@@ -707,6 +835,7 @@ public static class ObserveView
                     Col = n.Col,
                     Row = n.Row,
                     Type = n.Type,
+                    State = n.State,
                     Reachable = n.Reachable,
                     Visited = n.Visited,
                     Children = n.Children,
@@ -768,6 +897,8 @@ public static class ObserveView
             data["gold"] = item.Gold;
         if (item.Cards is not null)
             data["cards"] = item.Cards.Select(c => c.Id).ToList();
+        if (item.Cards is { Count: > 0 })
+            data["cardUids"] = item.Cards.Select(c => c.Uid).ToList();
         if (item.Relic is not null)
             data["relic"] = item.Relic;
         if (item.Potion is not null)
@@ -793,7 +924,13 @@ public static class ObserveView
                     Id = $"card:{i}",
                     Kind = "card",
                     Label = card.Id,
-                    Data = new Dictionary<string, object?> { ["id"] = card.Id, ["upgraded"] = card.Upgraded },
+                    Data = new Dictionary<string, object?>
+                    {
+                        ["id"] = card.Id,
+                        ["upgraded"] = card.Upgraded,
+                        // 有 uid 就能查含数值的完整描述（/api/card-text?uid=…）。
+                        ["uid"] = card.Uid,
+                    },
                 });
             }
         }
@@ -889,6 +1026,7 @@ public static class ObserveView
                 {
                     ["category"] = e.Category,
                     ["item"] = e.Item,
+                    ["uid"] = e.Uid,
                     ["cost"] = e.Cost,
                     ["enoughGold"] = e.EnoughGold,
                 },

@@ -12,7 +12,7 @@
 
 - **路线**：ClrMD 只读附加活体进程读模型 + Godot 原生内存读坐标 + Win32 `SendInput` 注入。零游戏文件改动、不靠截图/OCR。
 - **产出**：局内全流程的"手和眼"——`/api/observe` 给语义化决策（phase + option id，无坐标），`/api/act` 执行（内部完成校验→点击→轮询验证）。
-- **不做的**：策略层；开局流程（主菜单/选人/进阶/种子）；PvP。
+- **不做的**：策略层；进阶/种子的精细控制（开局流程本身已支持：主菜单 → 单人 → 标准 → 选角 → Embark）；PvP。
 - **代码位置**：`tools/GameBridge`（仓库根就是这个目录）。
 
 ---
@@ -26,7 +26,7 @@ $env:GAMEBRIDGE_LOG='D:\makemod\sthes2\tools\GameBridge\gamebridge.log'   # 可�
 
 # 构建
 dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
-# 断言（147 条，不碰游戏）
+# 断言（211 条，不碰游戏）
 dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
 
 # 单次 CLI（必须用 dotnet exec，别用 apphost exe）
@@ -37,7 +37,8 @@ dotnet exec $dll act "map:2,8"
 dotnet exec $dll run         # 全量快照（执行层/调试视图）
 ```
 
-决策循环只有三步：**读 `observe` → 挑一个 option id → `act`**。`act` 返回 `status=unverified` 时**重读 observe，不要重试同一个 id**。
+决策循环只有三步：**读 `observe` → 挑一个 option id → `act`**。`act` 返回 `applied_but_unverified` 时**重读 observe，不要重试同一个 id**；
+`not_ready` 等 `retryAfterMs` 再读；`stale_choice` 必须重读后重新选。`act` 响应自带 `state`，通常不用额外读。
 
 ---
 
@@ -77,7 +78,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 
 | 路径 | 用途 |
 | --- | --- |
-| `tools/SeqTest/` | 147 条断言（假读器 + 真 HTTP 路径） |
+| `tools/SeqTest/` | 239 条断言（假读器 + 真 HTTP 路径） |
 | `tools/NativeProbe/` | 原生节点树勘察探针 |
 | `tools/CardCatalogCheck/` | 卡目录编译自检 |
 | `sthes2/docs/full-decomp/`、`docs/dc/` | 反编译参考（3899 文件；根目录 `decomp/` 是过期 0.113.1，别用） |
@@ -88,10 +89,15 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 
 - 能力：战斗、地图、奖励、选卡（网格 + 整组）、事件（ancient/default）、商店、休息、宝箱、药水（含瞄准）——**读 + 语义动作都已活体验证**。
 - 只有代码没活体验证：`relic_select`（遗物三选一）、`game_over`（局终）——没遇到真屏。
-- 只识别不输出内容：`deck_view` / `card_pile` / `simple_cards_view` / 主菜单。
-- 测试：**147 断言全绿**；构建 0 错误（3 条既有可空性警告）。
+- 只识别不输出内容：`deck_view` / `card_pile` / `simple_cards_view`。主菜单 / 角色选择 / 暂停 / 确认弹窗已支持语义动作（§22）。
+- 卡牌文本：`GET /api/card-text` / CLI `cardtext` 已活体验证（zhs/eng 两语言、uid 实例变量、show 升级分支）。
+  快照不带文本（高频轮询不背大段字符串），需要时按需查。
+- 通用文本：`GET /api/text` / CLI `text` 已活体验证（cards/relics/potions/powers/events 跨表、变量缺失如实标注）。
+- 手牌选择态（`hand_select`）：改为按 uid 点 holder 命中区 + `_selectedCards` 回读校验，补了事件房内嵌战斗入口与
+  `select:cancel`。**holder 点击与取消入口尚未实机跑过滤型选牌**（需要一张能触发从手牌选牌的牌）。
+- 测试：**239 断言全绿**；构建 0 错误（3 条既有可空性警告）。
 - 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
-- Git：`main` 与 `origin/main` 同步，HEAD = `5857350`（源码归入 `src/` 并停止跟踪构建产物）。
+- Git：`main` 与 `origin/main` 同步，HEAD ≥ `c2df035`（P0/P1 声明转换、status 五态、stateVersion 已落地；工作区尚有未提交改动）。
 
 ---
 
@@ -103,7 +109,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 | --- | --- | --- |
 | T11 | 牌堆内容活体验证 | `/api/piles` 已实现，等下一场战斗核对逐张内容 |
 | T5 | 只读视图补全 | `deck_view` / `card_pile` / `simple_cards_view` 输出牌列表 + 关闭动作 |
-| T13 | 本地化文本（工作量最大） | PCK v3 解包 → 缓存 eng/zhs → 给卡/遗物/药水/能力/事件选项补 `title/description`；SmartFormat 占位符先做变量替换子集 |
+| T13 | 本地化文本 | ✅ **卡牌已落地**：`GET /api/card-text` + CLI `cardtext`（PCK 离线提表 + 实例变量替换 + 进程内缓存）。✅ **通用 key 查询已落地**：`GET /api/text` + CLI `text`（任意表任意 key，含遗物/药水/能力/事件选项）。剩余：给遗物/药水补"实例数值变量"（目前查得到模板，数值型描述会 `textPartial=true`） |
 | T14 | 多人局玩家列表 | `run.players[]`：netId/角色/hp/金币/遗物数/药水数/牌组数；战斗内补其他玩家 creature |
 | T1 | P5 全流程冒烟 | 从奖励屏一口气打到下一场战斗，验证跨屏状态机不丢 |
 | T2 | `relic_select` 活体验证 | 遇三选一：`observe` 列 `relic:<i>` → `act relic:0` → 屏关、遗物入账 |
@@ -146,7 +152,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 ### 6.2 开发纪律
 
 1. 改任何 payload 字段 → 立刻同步 `docs/bridge-state-api.md` + `README.md` + 断言，否则调用方和文档一起烂。
-2. 每次改动后必须跑：构建 + `SeqTest` 147 断言，全绿才算完成。
+2. 每次改动后必须跑：构建 + `SeqTest` 239 断言，全绿才算完成。
 3. 单测覆盖不到 UI/坐标，**涉及坐标的改动必须活体验证**（`observe` → `act` → `run` → 看日志 `[input]` 的真实点击坐标）。
 4. 新增一屏严格按 `agent.md §7` 的八步走，别自创流程。
 5. 先重读、不预测：每个动作前后都以真实快照为准，成功标准是"观测到状态变化"，不是"点了就当成功"。

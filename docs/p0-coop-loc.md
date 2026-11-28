@@ -291,7 +291,10 @@ D:\Steam\steamapps\common\Slay the Spire 2\SlayTheSpire2.pck   (2,156,859,618 �
 - 头部：`0x00` magic `0x43504447`("GDPC")；`0x04` packVer=3(u32)；`0x08/0x0C/0x10` Godot 版本 4/5/1(u32×3)；`0x14` packFlags=2(u32)；`0x18` file_base=112(u64)；**`0x20` dir_offset(u64)=2155182086**（目录在文件尾部）；`0x28..0x6F` 保留零。
 - 目录（位于 dir_offset）：`file_count`(u32)=17392，随后每项：`path_len`(u32) + path(UTF8，**无 res:// 前缀**) + `offset`(u64) + `size`(u64) + md5(16B) + flags(u32)。
 - **陷阱 1：path_len 含尾部 NUL 填充**（路径按 4 字节对齐补 0x00，如 `localization/eng/cards.json` 27 字符 + 1 NUL = 28）。解析后必须 `TrimEnd('\0')` 再做后缀/相等判断（PowerShell 的 `-eq` 是文化敏感比较会忽略尾部 NUL，但 `.EndsWith()` 不会——本次勘察实测踩过）。
-- **陷阱 2：flags=2 → 文件数据绝对位置 = file_base(112) + entry.offset**（已用多个文件内容验证；直接按 entry.offset 读会读到上一文件尾部+padding）。文件数据 16 字节对齐、零填充。
+- **陷阱 2：文件数据绝对位置 = file_base(112) + entry.offset，无条件加，与 flags 无关**。
+  落地 `src/Loc/PckArchive.cs` 时重新逐字节实测（v0.114.0）：本机全部条目 `flags=0`，仍必须加 file_base；
+  直接按 entry.offset 读会读到上一文件尾部 + 零填充。原结论"flags=2 才相对 file_base"不成立（已校正）。
+  文件数据 16 字节对齐、零填充。
 - localization/ 下共 **914 个条目 = 17 语言 × 46 张 JSON 表（782）+ completion.json + 131 个 patch_notes/*.md（eng 130 + zhs 1，非 loc 表）**。每语言表集合完全同构（逐语言计数核实）。
 - **额外发现：PCK 内附带完整游戏源码** `src/`（3847 个文件，其中 src/Core 3769 个，目录结构与反编译命名空间一一对应，如 `src/Core/Multiplayer/Game/MapSelectionSynchronizer.cs`、`src/Core/Localization/LocManager.cs`），另有 src/GameInfo（14）与 src/gdscript（64）。可作为反编译结论的**原始源码交叉验证**资源（含注释与原始字段名，比 IL 反编译更易读）。
 

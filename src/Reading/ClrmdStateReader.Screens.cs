@@ -175,13 +175,15 @@ public sealed partial class ClrmdStateReader
         for (int i = 0; i < raw.Count; i++)
         {
             ulong creation = h.ReadAddr(raw[i], "<CreationResult>k__BackingField");
+            ulong card = creation != 0 ? ReadCreationCard(creation) : 0;
             int cost = h.ReadInt(raw[i], "_cost");
             into.Add(new ShopEntryInfo
             {
                 Index = baseIndex + i,
                 Category = category,
                 LocalIndex = i,
-                Item = creation != 0 ? ReadModelEntry(ReadCreationCard(creation)) : "",
+                Item = card != 0 ? ReadModelEntry(card) : "",
+                Uid = card,
                 Cost = cost,
                 EnoughGold = cost <= gold,
                 Stocked = creation != 0,
@@ -454,6 +456,129 @@ public sealed partial class ClrmdStateReader
     /// 已选取 screen._selectedCards（HashSet&lt;CardModel&gt;），约束取 _prefs（内联 struct）。
     /// 点击坐标按 UpdateGridPositions 公式计算，不遍历卡牌节点。
     /// </summary>
+    /// <summary>
+    /// 战斗内手牌选择模式（screen=hand_select）：NPlayerHand._currentMode = 2(SimpleSelect)/3(UpgradeSelect)。
+    /// 没有 overlay、没有网格。候选牌顺序取 CardHolderContainer 的原生子节点（= 牌堆顺序去掉已选走的 holder），
+    /// 坐标取每个 holder 的命中区中心——**不再用数字键**（数字键走 ActiveHolders，带过滤时会错位）。
+    /// 入口既可能是 NCombatRoom，也可能是事件房内嵌战斗（NEventRoom.EmbeddedCombatRoom）。
+    /// </summary>
+    private HandSelectPayload? ReadHandSelectPayload(ulong roomNode, CombatSnapshot? combat)
+    {
+        ClrReadHelper h = _helper!;
+        ulong combatRoom = ResolveCombatRoomNode(roomNode, out string roomKind);
+        if (combatRoom == 0)
+            return null;
+
+        ulong ui = h.ReadAddr(combatRoom, "<Ui>k__BackingField");
+        ulong hand = ui != 0 ? h.ReadAddr(ui, "<Hand>k__BackingField") : 0;
+        if (hand == 0)
+            return null;
+
+        int mode = h.ReadInt(hand, "_currentMode");
+        if (mode < 2)
+            return null;
+
+        ulong prefs = h.StructAddress(hand, "_prefs");
+        int min = h.ReadStructInt(CardSelectorPrefsType, prefs, "<MinSelect>k__BackingField", -1);
+        int max = h.ReadStructInt(CardSelectorPrefsType, prefs, "<MaxSelect>k__BackingField", -1);
+        bool manual = h.ReadStructBool(CardSelectorPrefsType, prefs, "<RequireManualConfirmation>k__BackingField");
+        bool cancelable = h.ReadStructBool(CardSelectorPrefsType, prefs, "<Cancelable>k__BackingField");
+        bool prefsRead = prefs != 0 && min >= 0 && max >= 0;
+
+        List<ulong> selected = h.ReadListAddrs(h.ReadAddr(hand, "_selectedCards"));
+        var selectedSet = new HashSet<ulong>(selected);
+
+        ulong confirm = h.ReadAddr(hand, "_selectModeConfirmButton");
+        bool confirmEnabled = confirm != 0 && h.ReadBool(confirm, "_isEnabled");
+
+        // holder 容器：子节点顺序 = 牌堆顺序（Add(card, GetHandInsertIndex) 按模型顺序插入），
+        // 被选走的 holder 会被 RemoveCardHolder 移出容器，所以剩余成员 = 手牌 - 已选。
+        List<CardSnapshot> handCards = combat?.Hand ?? new List<CardSnapshot>();
+        List<CardSnapshot> expected = handCards.Where(c => !selectedSet.Contains(c.Uid)).ToList();
+        List<ulong> holders = ReadHolderNodes(hand);
+        bool layoutExact = holders.Count == expected.Count && holders.Count > 0;
+
+        var cards = new List<HandSelectCardInfo>();
+        for (int i = 0; i < expected.Count; i++)
+        {
+            CardSnapshot c = expected[i];
+            cards.Add(new HandSelectCardInfo
+            {
+                Index = i,
+                Slot = c.Slot,
+                Uid = c.Uid,
+                Id = c.Id,
+                Upgraded = c.Upgraded,
+                Selected = false,
+                Screen = layoutExact ? TryNativeCenterOfNative(holders[i]) : null,
+                Visible = null,
+            });
+        }
+
+        return new HandSelectPayload
+        {
+            Mode = mode == 3 ? "upgrade_select" : "simple_select",
+            ModeCode = mode,
+            MinSelect = min,
+            MaxSelect = max,
+            PrefsRead = prefsRead,
+            RequireManualConfirmation = manual,
+            Cancelable = cancelable,
+            SelectedCount = selected.Count,
+            SelectedUids = selected,
+            ConfirmEnabled = confirmEnabled,
+            ConfirmScreen = TryNativeCenter(confirm),
+            CancelScreen = cancelable ? TryNativeCenter(h.ReadAddr(hand, "_selectModeBackstop")) : null,
+            RoomKind = roomKind,
+            LayoutExact = layoutExact,
+            Cards = cards,
+        };
+    }
+
+    /// <summary>CardHolderContainer 的原生子节点（按容器顺序）；读不到返回空表。</summary>
+    private List<ulong> ReadHolderNodes(ulong hand)
+    {
+        ClrReadHelper h = _helper!;
+        if (_readNative is null)
+            return new List<ulong>();
+        ulong container = h.ReadAddr(hand, "<CardHolderContainer>k__BackingField");
+        if (container == 0)
+            return new List<ulong>();
+        ulong native = NativeUi.NativePtr(h, container);
+        return native == 0 ? new List<ulong>() : NativeUi.Children(native, _readNative);
+    }
+
+    /// <summary>
+    /// 房间节点 → 真正承载 NPlayerHand 的 NCombatRoom：普通战斗是它自己，
+    /// 事件房要取 NEventRoom.Layout(NCombatEventLayout).EmbeddedCombatRoom。
+    /// 其它房间返回 0（不是战斗/事件战斗）。
+    /// </summary>
+    private ulong ResolveCombatRoomNode(ulong roomNode, out string kind)
+    {
+        ClrReadHelper h = _helper!;
+        kind = "";
+        if (roomNode == 0)
+            return 0;
+
+        string type = ShortTypeName(h.TypeOf(roomNode));
+        if (type.Contains("NCombatRoom", StringComparison.Ordinal))
+        {
+            kind = "combat";
+            return roomNode;
+        }
+
+        if (!type.Contains("NEventRoom", StringComparison.Ordinal))
+            return 0;
+
+        ulong container = h.ReadAddr(roomNode, "_eventContainer");
+        ulong layout = container != 0 ? h.ReadAddr(container, "_currentScene") : 0;
+        if (layout == 0 || !ShortTypeName(h.TypeOf(layout)).Contains("NCombatEventLayout", StringComparison.Ordinal))
+            return 0;
+
+        kind = "event";
+        return h.ReadAddr(layout, "<EmbeddedCombatRoom>k__BackingField");
+    }
+
     private CardSelectPayload? ReadCardSelectPayload(ulong screen)
     {
         ClrReadHelper h = _helper!;
@@ -609,6 +734,7 @@ public sealed partial class ClrmdStateReader
             {
                 Index = i,
                 Id = ReadModelEntry(cards[i]),
+                Uid = cards[i],
                 Upgraded = h.ReadInt(cards[i], "_currentUpgradeLevel") > 0,
                 Selected = selected.Contains(cards[i]),
                 Visible = visible,

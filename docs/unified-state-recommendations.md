@@ -364,7 +364,7 @@ ExpectedTransition("play:<uid>",        after => !after.Combat.Hand.Any(c => c.U
    - game_over 按钮 1.2s 后才 enable → 验证桥在 enable 前 `not_ready`、enable 后才点；
    - 子菜单滑入期间坐标在变 → 验证 `stable=false` 时不点；
    - 点击落空 → 验证产出 `applied_but_unverified` 而非盲重试。
-   现有 `SeqTest`（148 用例）已覆盖动作序列与超时/失败路径，**扩展它接入这个仿真状态机**即可。
+   现有 `SeqTest`（173 断言）已覆盖动作序列与超时/失败路径，**扩展它接入这个仿真状态机**即可。
 
 4. **实录回放（golden trace）**
    项目硬约束要求全链路落盘日志。利用它：录一整局真实 `RunSnapshot` 序列，离线回放穿过
@@ -435,3 +435,76 @@ ExpectedTransition("play:<uid>",        after => !after.Combat.Hand.Any(c => c.U
 
 唯一需要克制的冲动：不要为了"更通用"去标定原生输入焦点、做跨域原子快照、或在桥内塞 MDP——
 那些是高成本低收益的过度设计。**游戏自己的状态机 + 声明转换 + fail-closed，就是这套约束下的最优解。**
+
+---
+
+## 13. 落地后复审（c2df035）：更改清单
+
+> §0–§12 是对设计评审的回应（写于落地前）。D1/D2/D3、status 五态拆分、`stateVersion`、
+> 主菜单/角色选择支持已在 `c2df035` 落地。本节是对**落地后**代码的复审
+> （取证：构建 0 错误、SeqTest **173 断言**全绿），回应落地后复审问题表，按严重级排序。
+
+### 13.0 先校准复审本身的两处偏差
+
+1. **「InputSent 无调用方、属潜在坑」不准确。** [DecisionActions.cs:67](../src/Actions/DecisionActions.cs#L67)
+   内联了同一段白名单逻辑，是活调用方。后果已可证实：`play:*`/`endturn` 成功态是 `played`/`ended`
+   （[SequencePlayer.cs:396](../src/Actions/SequencePlayer.cs#L396)、[:467](../src/Actions/SequencePlayer.cs#L467)），
+   不在白名单内，且 `PlayOne` 不设 `SnapshotAfter` → **战斗类 act 响应永远不带 `state`**，
+   "act 直接带出新状态"（§5）的设计在战斗域失效。这是活缺陷，不是潜在坑。
+2. **复审漏了 status 词表冲突**：`skipped` 在 RunActions/ScreenActions 表示"点了且验证成功"，
+   在 SequencePlayer 表示"没发输入"（费用不足/怪物回合）；`failed` 在 SequencePlayer 还用于
+   "点了但验证失败"（[SequencePlayer.cs:409](../src/Actions/SequencePlayer.cs#L409)、[:496](../src/Actions/SequencePlayer.cs#L496)）。
+   因此**无论白名单还是黑名单推断 InputSent 都必错**，修法见 13.2。
+
+### 13.1 高：stateVersion 超 JS 安全整数（确认缺陷）
+
+- 现状：[ObserveView.cs:391](../src/Actions/ObserveView.cs#L391) 返回完整 64 位 FNV，JSON 以数字输出；
+  JS `JSON.parse` 丢精度后回传必不等 → 永久 `stale_choice`，动作全被拒。
+- 建议：一行掩码截到 53 位，保持数字契约不变：`return (long)(hash & ((1UL << 53) - 1));`。
+  version 只做相等比较，53 位熵足够；[BridgeServer.cs:489-493](../src/Server/BridgeServer.cs#L489-L493)
+  的 `TryGetInt64` 解析无需改。
+- 不推荐改字符串序列化：要动解析端、文档、所有客户端，收益相同。
+- 配套：改 `bridge-state-api.md:294` 示例值；SeqTest 加断言 `version <= 9007199254740991`。
+
+### 13.2 中：InputSent 与战斗 act 缺 state（确认缺陷，见 13.0）
+
+- 建议：把 `InputSent` 从"按 status 推断"改为**生产端显式声明**的 `init` 属性
+  （[ActionOutcome.cs:38](../src/Contracts/ActionOutcome.cs#L38)）：凡发过点击/按键的路径置 true
+  （RunActions、ScreenActions 的 `VerifyChange`/`Completed`/两个 `Unverified`、MapActions）；
+  SequencePlayer 的 `StepResult` 同样加该字段（played/ended/验证失败/超时=true；
+  skipped/gone/dry-run/前置拒绝=false），`PlayOne` 透传。
+- [DecisionActions.cs:67](../src/Actions/DecisionActions.cs#L67) 改用 `outcome.InputSent` → 战斗 act 恢复附带 `state`。
+- 理由：status 是开放的具体动词表（selected/bought/opened/played/ended/traveling…），
+  用字符串白/黑名单推断布尔量永远追不上词表；显式声明按构造正确。
+- 配套：SeqTest 加断言"play 成功后 act 响应 `state != null`"。
+
+### 13.3 中：legacy `unverified` 未并入五态契约（确认缺陷）
+
+- 现状：[MapActions.cs:64](../src/Actions/MapActions.cs#L64) 与 [ScreenActions.cs:901](../src/Actions/ScreenActions.cs#L901)
+  （静态 `Unverified`，唯一调用方 LeaveShop [:135](../src/Actions/ScreenActions.cs#L135)）仍返回契约外的 `unverified`。
+- 建议：两处改 `applied_but_unverified`（都是"点了但超时"），并补 `RetryAfterMs`/`SnapshotAfter`，
+  对齐实例版 `Unverified`（[:815-826](../src/Actions/ScreenActions.cs#L815-L826)）的字段形状；随后删除静态重载或合并为一个。
+- 配套：SeqTest 补 map 超时、shop:leave 超时的 status 断言。
+
+### 13.4 低：手牌签名只含 slot（确认，弱信号补强）
+
+- [ObserveView.cs:353](../src/Actions/ObserveView.cs#L353) 改 `x => $"{x.Slot}:{x.Uid}"`。同槽换牌不再漏报变化；
+  仍定位廉价信号，不作一致性证明（§7）。SeqTest 加"同 slot 不同 uid → version 变"。
+
+### 13.5 低：文档漂移（确认，一次性同步）
+
+- 实测断言数 **173**（文档里的 147 已过期）。需改：
+  - `agent.md`：:19（非目标含主菜单/选人，已支持）、:29/:96/:137（147）、:58/:103（ok/unverified、rejected 旧词）、:116（主菜单"只识别"）；
+  - `docs/index.md`：:15/:29/:40/:80/:91/:92/:149，及 :94 HEAD 已为 `c2df035`；
+  - `bridge-state-api.md:389` "单调 stateVersion" 措辞——FNV 哈希不单调，应写"相等比较 token"。
+
+### 13.6 低：version 前置双读（设计如此，不改）
+
+- [DecisionActions.cs:46](../src/Actions/DecisionActions.cs#L46) 的预读是 advisory 闸门，ActCore 内部重读才是权威校验；
+  两层故意不原子。建议只补一句注释/文档说明，**不要**合并成一次读（会丢掉点击前重校验）。
+
+### 13.7 实施顺序与验证
+
+高（1 行）→ 中 InputSent → 中 unverified → 低签名 → 低文档；每步跑构建 + SeqTest 全绿再进下一步。
+全部为逻辑层改动，**无需实机验证**。新增断言：version 安全范围、战斗 act 带 state、
+map/shop:leave 超时 status、同槽换牌 version 敏感。

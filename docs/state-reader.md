@@ -31,7 +31,7 @@ LocalContext.<NetId>k__BackingField (静态 ulong?) 匹配 _allies 中 <Player>.
 不在战斗（`_turnState==null` 或 `IsInProgress==false` 或 `State==null`）→ `InCombat=false`、空列表、`Ok=true`。
 
 ### 1.3 卡牌（`ReadCard`）
-- `id = <Id>.Entry`；`Name` 暂填 id（本地化表后续）。`Uid`=托管地址，`Slot`=手牌序号。
+- `id = <Id>.Entry`；`Name` 暂填 id（中文名/描述走 `GET /api/card-text`，见 bridge-state-api.md §23）。`Uid`=托管地址，`Slot`=手牌序号。
 - **费用**：`_energyCost`（懒创建可能 null）→ `<Canonical>`(印刷 Cost)、`_base`、`<CostsX>`。CurrentCost 按 §4.3 重放 `_localModifiers`（Absolute/Relative × IsReduceOnly），`max(0,·)`；X 卡 CurrentCost=当前能量；`_base<0` 直接返回；`_energyCost==null` 用 `CardCatalog.CanonicalCost` 兜底。
 - **伤害/格挡**：`_dynamicVars._vars` 字典 `"Damage"`/`"Block"`（回退 `"CalculatedDamage"`/`"CalculatedBlock"`）的 `_baseValue`/`_previewValue`（decimal 16 字节按 §0.4 读）。Damage=preview、DamageBase=base、Block=preview。
 - **升级**：`_currentUpgradeLevel>0`。
@@ -121,7 +121,7 @@ LocalContext.<NetId>k__BackingField (静态 ulong?) 匹配 _allies 中 <Player>.
 3. **敌人坐标**：`NativePositions.TryGetCenter` 仍是占位（返回 null），故 `Screen=null`。接线已验证（nativePtr 非零），待 native-coords 子代理实现后自动生效。
 4. **关键词非空 HashSet 未实测**：本局牌组（Strike/Defend/Bash/Scourge/BlightStrike）无关键词卡，`_keywords` 均 `_count=0`（空集合 `_slots=null` 已验证处理正确）。非空路径按 state-map §0.5 标准 .NET 9 布局实现（字段名解析 HashCode/Value，兼容大小写），未在本战局实证。
 5. **target 映射边界**：RandomEnemy=4→none（自动随机，无需点选）、TargetedNoCreature=8→none、Osty=9→ally、AnyPlayer/AnyAlly=5/6→ally、AllAllies=7→all。常见卡（0/1/2/3）映射无歧义。
-6. **名称本地化**：Name 暂填 Id.Entry，本地化表后续接入。
+6. **名称本地化**：快照里 `Name` 仍填 `Id.Entry`（高频快照不背文本）；中文名/描述由 `GET /api/card-text` 按需查（离线 PCK 提表 + 实例变量替换，见 §23）。
 7. **撕裂重读**：已实现（List 读前后校验 + 一次重读），本局空闲战斗未触发；激烈动画瞬间的撕裂容忍度待实战检验。
 
 ## 7. 复现

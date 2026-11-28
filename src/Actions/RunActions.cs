@@ -20,10 +20,10 @@ public sealed class RunActions
     {
         RunSnapshot before = _reader.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
 
         if (before.Screen != "rewards")
-            return Fail($"not on rewards screen (screen={before.Screen})");
+            return Fail($"not on rewards screen (screen={before.Screen})", Codes.NotOnScreen);
 
         RewardsPayload? rewards = before.Rewards;
         if (rewards is null)
@@ -51,6 +51,7 @@ public sealed class RunActions
             Reason = applied ? null : $"declared transition '{Expected.RewardTaken(index).Name}' not observed after click",
             RetryAfterMs = applied ? null : 150,
             SnapshotAfter = after,
+            InputSent = true,
         };
     }
 
@@ -59,9 +60,9 @@ public sealed class RunActions
     {
         RunSnapshot before = _reader.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "rewards")
-            return Fail($"not on rewards screen (screen={before.Screen})");
+            return Fail($"not on rewards screen (screen={before.Screen})", Codes.NotOnScreen);
 
         ScreenPoint? proceed = before.Ui?.Proceed ?? before.Rewards?.ProceedScreen;
         if (proceed is null)
@@ -82,6 +83,7 @@ public sealed class RunActions
             Reason = applied ? null : $"declared transition '{Expected.RewardsLeft.Name}' not observed after click",
             RetryAfterMs = applied ? null : 150,
             SnapshotAfter = after,
+            InputSent = true,
         };
     }
 
@@ -90,9 +92,9 @@ public sealed class RunActions
     {
         RunSnapshot before = _reader.ReadRun();
         if (!before.Ok)
-            return Fail($"run read failed: {before.Error}");
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
         if (before.Screen != "card_reward")
-            return Fail($"not on card_reward screen (screen={before.Screen})");
+            return Fail($"not on card_reward screen (screen={before.Screen})", Codes.NotOnScreen);
 
         CardRewardPayload? payload = before.CardReward;
         if (payload is null || payload.Options.Count == 0)
@@ -119,6 +121,7 @@ public sealed class RunActions
             Reason = applied ? null : $"declared transition '{Expected.CardRewardTaken.Name}' not observed after click",
             RetryAfterMs = applied ? null : 150,
             SnapshotAfter = after,
+            InputSent = true,
         };
     }
 
@@ -144,5 +147,6 @@ public sealed class RunActions
         return last;
     }
 
-    private static ActionOutcome Fail(string reason, string status = "failed") => ActionOutcome.Fail(reason, status);
+    private static ActionOutcome Fail(string reason, string? code = null, string status = "failed") =>
+        ActionOutcome.Fail(reason, status, code);
 }

@@ -334,6 +334,12 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
             }
             : null;
 
+        // 多人回合就绪：本地玩家点过"结束回合"后，phase 仍是 Play，要等所有玩家都 ready
+        // 才统一进入 AutoPostPlay。这期间不能再出牌，否则会反复点无效操作。
+        List<ulong> readyPlayers = h.ReadHashSetRefValues(h.ReadAddr(ts, "<PlayersReadyToEndTurn>k__BackingField"));
+        bool localEndTurnReady = playerAddr != 0 && readyPlayers.Contains(playerAddr);
+        int playerCount = h.ReadListCount(h.ReadAddr(cs, "_allies"));
+
         return new CombatSnapshot
         {
             Ok = true,
@@ -342,6 +348,9 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
             Turn = round,
             PlayerTurn = side == 1,
             Phase = phase,
+            LocalEndTurnReady = localEndTurnReady,
+            PlayersReadyToEndTurn = readyPlayers.Count,
+            PlayerCount = playerCount,
             Player = player,
             Hand = hand,
             Enemies = enemies,
