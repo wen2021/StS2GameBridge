@@ -648,6 +648,28 @@ internal sealed class ClrReadHelper
         return result;
     }
 
+    /// <summary>
+    /// 按类型名后缀枚举堆实例。给"精确类型全名对不上"（命名空间变体/嵌套）的场景兜底；
+    /// 代价是一次全堆遍历，只在精确扫描为空时用。
+    /// </summary>
+    public List<ulong> FindInstancesByTypeSuffix(string suffix, int max = 0)
+    {
+        var result = new List<ulong>();
+        if (string.IsNullOrEmpty(suffix))
+            return result;
+        foreach (ClrObject obj in _heap.EnumerateObjects())
+        {
+            if (!obj.IsValid || obj.Type?.Name is null)
+                continue;
+            if (!obj.Type.Name.EndsWith(suffix, StringComparison.Ordinal))
+                continue;
+            result.Add(obj.Address);
+            if (max > 0 && result.Count >= max)
+                break;
+        }
+        return result;
+    }
+
     // ---- HashSet<枚举>（_slots/_entries + _count；读 int 值）----------------
 
     /// <summary>诊断用：报告 HashSet 的 _slots/_count 与 Slot 结构字段偏移，确认布局可解析。</summary>

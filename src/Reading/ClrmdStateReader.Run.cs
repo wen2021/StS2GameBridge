@@ -234,7 +234,7 @@ public sealed partial class ClrmdStateReader
             snapshot = snapshot with { Rest = ReadRestPayload(rm, roomNode, state) };
 
         if (screen is "treasure")
-            snapshot = snapshot with { Treasure = ReadTreasurePayload(rm, roomNode) };
+            snapshot = snapshot with { Treasure = ReadTreasurePayload(rm, roomNode, state) };
 
         return snapshot;
     }

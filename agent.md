@@ -26,7 +26,7 @@ $env:DOTNET_CLI_HOME='D:\makemod\sthes2\.dotnet_home'
 $env:NUGET_PACKAGES='D:\makemod\sthes2\.nuget\packages'
 dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
 
-# 单测（当前 257 断言）
+# 单测（当前 267 断言）
 dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
 
 # 一次性 CLI（stdout 只有 JSON）
@@ -88,7 +88,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 | `src/Reading/ClrmdStateReader.cs` | 战斗读取 + 原生坐标 + `BuildCreatureNodeMap` |
 | `src/Reading/ClrmdStateReader.Run.cs` | `ReadRun`（判屏、玩家、奖励、事件挂载、坐标工具 `TryNativeCenter`） |
 | `src/Reading/ClrmdStateReader.Screens.cs` | 商店/休息/宝箱/事件/选卡/药水槽/遗物/终局 payload |
-| `src/Reading/ClrmdStateReader.Map.cs` | 地图图结构（`_mapPointDictionary` + 原生矩形） |
+| `src/Reading/ClrmdStateReader.Map.cs` | 地图图结构（`_mapPointDictionary` + 原生矩形/可见点击点 + 多人投票汇总） |
 | `src/Reading/ClrmdStateReader.Loc.cs` | 活体语言码（`LocManager.Language`）+ 卡牌实例 `_dynamicVars` 变量 |
 | `src/Reading/ClrmdStateReader.Probe.cs` | `inputprobe` 读取：手牌 holder 列表 + 每项可点坐标 + `FocusedHolder` 原生指针 |
 | `src/Loc/PckArchive.cs` | Godot 4 PCK v3 只读目录解析（`abs = file_base + offset`，无视 flags） |
@@ -108,7 +108,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 | `src/Actions/GameActions.cs` / `SequencePlayer.cs` | 战斗动作与批量序列（回合纪律在这里） |
 | `src/Native/InputSender.cs` | 输入门面与消息打包（`Wheel` 向下=负 `mouseData`） |
 | `src/Contracts/RunSnapshot.cs` / `ScreenPayloads.cs` / `ActionOutcome.cs` | 输出契约（改字段要同步文档） |
-| `../SeqTest/Program.cs` | 假读器 + HTTP 断言（257 条） |
+| `../SeqTest/Program.cs` | 假读器 + HTTP 断言（267 条） |
 
 ## 5. 核心约定
 
@@ -151,7 +151,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 ## 8. 测试
 
 - `SeqTest` 启动假 `BridgeServer` + `FakeRunReader`，通过真实 HTTP 路径断言；
-  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 257）。
+  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 267）。
 - 单测不碰游戏，不验证真实坐标/UI；**UI 相关必须活体验证**。
 - 活体验证建议顺序：`observe` 看 phase → `act` → `run` 读状态 → 日志看 `[input]` 点击坐标。
 
@@ -173,6 +173,10 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 10. **改结构体契约要同步**：`RunSnapshot`/`ScreenPayloads` 是 JSON 契约，改字段名会破坏调用方与文档。
 11. **手牌 holder 的几何中心在虚拟屏外**（中心 y≈1130 > 1080）：点击点必须用 `TryHandHolderCenter`
     （"矩形 ∩ 虚拟屏"交集中心），直接用 `TryControlCenter` 会点到窗口外。
+12. **局部坐标 vs 全局坐标**：`NativePositions.TryGlobalTransform` 的入参校验是宽松的 `SaneLocal`（±20000），
+    因为可滚动容器里的子节点局部坐标可以很大（地图 boss 点 `y=-1980`）；最终全局点才用 `SanePoint` 挡。
+    地图点击一律走 `ClrmdStateReader.TryMapPointCenter`（可见中心 → 节点原点兜底），别直接用 `TryNativeCenter`：
+    否则 boss 点会被判无效，退化到 `%SpriteContainer`（Node2D）子树后全局塌成 (0,0)，点成窗口左上角。
 
 ## 10. 文档索引
 

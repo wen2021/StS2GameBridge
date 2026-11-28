@@ -89,7 +89,9 @@ internal static class NativePositions
         gx = gy = 0; sx = sy = 1;
         if (!ReadRect(node + OfControlRect, read, out float px, out float py, out _, out _)) return false;
         if (!ReadVec(node + OfControlScale, read, out sx, out sy)) return false;
-        if (!SaneScale(sx, sy) || !SanePoint(px, py)) return false;
+        // 自身位置是"局部"坐标：可滚动容器里的子节点可以很大（地图 boss 点 y=-1980），
+        // 只挡明显的垃圾值；最终结果仍按 SanePoint（虚拟屏范围）校验。
+        if (!SaneScale(sx, sy) || !SaneLocal(px, py)) return false;
         gx = px; gy = py;
 
         ulong cur = ReadPtr(node + OfNodeParent, read);
@@ -177,6 +179,10 @@ internal static class NativePositions
     private static bool SanePoint(float x, float y)
         => !float.IsNaN(x) && !float.IsNaN(y) && !float.IsInfinity(x) && !float.IsInfinity(y)
            && x > -500 && x < 2500 && y > -500 && y < 1600;
+    /// <summary>局部坐标的宽松校验（只挡 NaN/无穷/明显垃圾；可滚动容器允许大位移）。</summary>
+    private static bool SaneLocal(float x, float y)
+        => !float.IsNaN(x) && !float.IsNaN(y) && !float.IsInfinity(x) && !float.IsInfinity(y)
+           && x > -20000 && x < 20000 && y > -20000 && y < 20000;
     private static bool SaneScale(float x, float y)
         => !float.IsNaN(x) && !float.IsNaN(y) && x > 0.01f && x < 100f && y > 0.01f && y < 100f;
 }

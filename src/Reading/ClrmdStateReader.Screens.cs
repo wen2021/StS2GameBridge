@@ -295,7 +295,7 @@ public sealed partial class ClrmdStateReader
     /// 宝箱屏：NTreasureRoom 的字段给阶段（开箱前/遗物选择/可离开）；
     /// 遗物列表取 TreasureRoomRelicSynchronizer._currentRelics，坐标取 _relicCollection._holdersInUse（同序）。
     /// </summary>
-    private TreasurePayload? ReadTreasurePayload(ulong rm, ulong roomNode)
+    private TreasurePayload? ReadTreasurePayload(ulong rm, ulong roomNode, ulong state)
     {
         ClrReadHelper h = _helper!;
         ulong collection = h.ReadAddr(roomNode, "_relicCollection");
@@ -323,14 +323,43 @@ public sealed partial class ClrmdStateReader
             });
         }
 
+        // 多人投票（TreasureRoomRelicSynchronizer._votes：每个玩家一条 PlayerVote，
+        // voteReceived=false 表示还没选；index=null 表示跳过）。
+        List<ulong> votes = sync != 0
+            ? h.ReadListAddrs(h.ReadAddr(sync, "_votes"))
+            : new List<ulong>();
+        int slot = state != 0 ? LocalPlayerSlot(state) : 0;
+        int votesReceived = 0;
+        bool localVoted = false;
+        int? localVoteIndex = null;
+        for (int i = 0; i < votes.Count; i++)
+        {
+            bool received = h.ReadBool(votes[i], "voteReceived");
+            if (received)
+                votesReceived++;
+            if (i == slot)
+            {
+                localVoted = received;
+                localVoteIndex = received ? h.ReadNullableInt(votes[i], "index") : null;
+            }
+        }
+
+        bool open = h.ReadBool(roomNode, "_isRelicCollectionOpen");
+
         return new TreasurePayload
         {
-            RelicCollectionOpen = h.ReadBool(roomNode, "_isRelicCollectionOpen"),
+            RelicCollectionOpen = open,
             ProceedState = h.ReadInt(roomNode, "_proceedButtonState"),
             ProceedIsSkip = proceed != 0 && h.ReadBool(proceed, "<IsSkip>k__BackingField"),
             ChestScreen = TryNativeCenter(h.ReadAddr(roomNode, "_chestButton")),
             ProceedScreen = TryNativeCenter(proceed),
             Relics = relics,
+            PlayerCount = votes.Count,
+            VotesReceived = votesReceived,
+            LocalVoted = localVoted,
+            LocalVoteIndex = localVoteIndex,
+            // 本地已选、但还有队友没选：此刻再点任何遗物都不会推进，应等待。
+            WaitingForOthers = open && votes.Count > 1 && localVoted && votesReceived < votes.Count,
         };
     }
 

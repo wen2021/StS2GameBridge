@@ -34,6 +34,9 @@ public sealed record MapSnapshot
 
     public MapFlags Flags { get; init; } = new();
 
+    /// <summary>多人投票汇总（地图打开时给；单人局 VotedCount=PlayerCount，Pending=false）。</summary>
+    public MapVoteSummary? Votes { get; init; }
+
     public static MapSnapshot Failure(string error) => new() { Ok = false, Error = error };
 
     public MapNode? Find(int col, int row) => Nodes.FirstOrDefault(n => n.Col == col && n.Row == row);
@@ -60,6 +63,26 @@ public sealed record MapEdge
 {
     public string From { get; init; } = "";
     public string To { get; init; } = "";
+}
+
+/// <summary>多人地图投票汇总（来源：各 NMapPoint.VoteContainer._votes 的已投图标）。</summary>
+public sealed record MapVoteSummary
+{
+    public int PlayerCount { get; init; }
+    public int VotedCount { get; init; }
+    /// <summary>本地玩家已投票（图标出现在某个非当前节点上）。</summary>
+    public bool LocalVoted { get; init; }
+    /// <summary>本地已投、但还有队友没投 → 此刻任何点选都不会推进，应等待。</summary>
+    public bool Pending { get; init; }
+    public List<MapVoteInfo> Votes { get; init; } = new();
+}
+
+public sealed record MapVoteInfo
+{
+    /// <summary>投票玩家的 NetId（十进制字符串，避免 JSON 大整数问题）。</summary>
+    public string Player { get; init; } = "";
+    /// <summary>投给哪个节点（"col,row"）。</summary>
+    public string Id { get; init; } = "";
 }
 
 public sealed record MapFlags

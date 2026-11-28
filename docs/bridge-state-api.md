@@ -456,6 +456,8 @@ POST /api/act {"id":"endturn"}
   ],
   "edges": [ { "from": "0,1", "to": "0,2" } ],
   "reachable": ["0,2", "1,2"],
+  "votes": { "playerCount": 2, "votedCount": 1, "localVoted": true, "pending": true,
+             "votes": [ { "player": "1001", "id": "3,16" } ] },   // 仅多人局地图打开时非空
   "flags": { "graphMismatch": false, "reachMismatch": false, "dictCountMismatch": false }
 }
 ```
@@ -466,7 +468,8 @@ POST /api/act {"id":"endturn"}
 | `nodes[].type` | `Monster｜Elite｜Boss｜Shop｜Treasure｜RestSite｜Unknown｜Ancient｜Unassigned`（MapPointType） |
 | `nodes[].state` | `None｜Travelable｜Traveled｜Untravelable`（NMapPoint._state，UI 权威） |
 | `nodes[].reachable` | `state==Travelable`，即当前可走 |
-| `nodes[].screen` | 客户区可点中心；不可见/读不到原生矩形时为 `null` |
+| `nodes[].screen` | 客户区可点中心；不可见/读不到原生矩形时为 `null`（`observe` 里该节点 `enabled=false`） |
+| `votes` | 多人投票：`playerCount`/`votedCount`/`localVoted`/`pending`（本地已投且未全员就绪）+ 每人投给哪个点 |
 | `children`/`parents`/`edges` | 有向边（只往上走），`edges` 为扁平表便于直接建图 |
 | `current` | `RunState._visitedMapCoords` 末元素；幕首未选点为 `null` |
 | `flags` | 自检：`graphMismatch`=a.children∋b 但 b.parents∌a；`reachMismatch`=UI 可走集≠current.children；`dictCountMismatch`=字典有效 entry 数不符 |
@@ -476,7 +479,10 @@ POST /api/act {"id":"endturn"}
 数据来源（绕开未验证的二维数组）：
 - `NMapScreen._mapPointDictionary`（`Dictionary<MapCoord,NMapPoint>`）→ 坐标↔节点
 - `NMapPoint.<Point>` → `MapPoint.<PointType>`/`<Children>`/`parents`（HashSet 读引用，双向互证）
-- `NMapPoint._state` + `NativeUi.TryClickPoint`（自身→Hitbox→最大可见后代）
+- `NMapPoint._state` + `TryMapPointCenter`：先取"矩形 ∩ 虚拟屏"的可见中心（手牌 holder 同款），
+  0×0 的特殊节点（`NBossMapPoint`，其视觉在 `%SpriteContainer` 的 Node2D 下，父链读不到 Control rect）
+  退化到**节点自身全局原点**；两者都越界就返回 `null`，绝不返回 `(0,0)`/容器原点。
+  （实测故障：boss 点 y=-1980 的局部坐标被 `SanePoint` 误杀 → 退到 Node2D 子节点 → 点到了窗口左上角。）
 
 ## 11. 选点：`POST /api/act {"id":"map:<col>,<row>"}`
 
@@ -485,6 +491,9 @@ POST /api/act {"id":"endturn"}
 拒绝（不盲点）：`not travelable` / `no screen position` / `no map node` / `bad map id` / `map is already traveling`。
 
 `observe` 在 `phase=="map_choice"` 时给 `graph`（无坐标）+ `options: [{ "id": "map:0,2", "data": { type, row, col } }]`。
+`screen==null` 的节点仍列在 `options` 里但 `enabled=false`（点不了就不再装成能点）。
+多人局本地已投票、还有队友没投时，`observe` 返回 `waiting=true / waitingReason="waiting_other_players" / retryAfterMs=500`
+（仍带 `graph` 便于看票），`interactive=false`——此时再点任何节点只会改票，不会推进。
 
 ---
 
@@ -585,13 +594,19 @@ POST /api/act {"id":"endturn"}
   "proceedIsSkip": false,                // ProceedButton 当前文案是否 Skip
   "chestScreen": { "x": 960, "y": 540 }, // 开箱按钮
   "proceedScreen": null,                 // 离开/跳过；状态 <2 时为 null
-  "relics": [ { "index": 0, "id": "ANCHOR", "screen": { "x": 820, "y": 500 } } ]
+  "relics": [ { "index": 0, "id": "ANCHOR", "screen": { "x": 820, "y": 500 } } ],
+  "playerCount": 2, "votesReceived": 1,    // 多人：TreasureRoomRelicSynchronizer._votes
+  "localVoted": true, "localVoteIndex": 0, // 本地已投（index=null 表示跳过）
+  "waitingForOthers": true                 // 本地已选、队友还没选完
 }
 ```
 
 - 阶段来源 `NTreasureRoom._isRelicCollectionOpen` / `_proceedButtonState` / `_proceedButton.IsSkip`。
 - 遗物来源 `TreasureRoomRelicSynchronizer._currentRelics`；坐标取 `_relicCollection._holdersInUse`
   （`InitializeRelics` 同序，holder 的 `Index` 与列表索引一致）。
+- 投票来源 `TreasureRoomRelicSynchronizer._votes`（每人一条 `PlayerVote`：`voteReceived` / `index`）。
+  **本地已投且未全员就绪时 `observe` 返回 `waiting_other_players`（retryAfterMs=500），不给可执行选项**；
+  单人局 `playerCount=1`，`waitingForOthers` 恒为 false。
 
 动作：
 - `{"id":"treasure:open"}` 点箱子，轮询 ≤4s 等 `relicCollectionOpen==true`（或 `proceedState>=2`）。
@@ -886,6 +901,12 @@ POST /api/act {"id":"endturn"}
   `timeline` / `compendium` 的可见性由 Epoch 解锁进度决定，且与开局无关，**故意不暴露**。
 - 角色按钮顺序 = `NCharacterSelectScreen._charButtonContainer` 子节点顺序（= `ModelDb.AllCharacters` 顺序 + 末尾随机按钮），
   角色 id / 锁定 / 选中 / 随机都从 `NCharacterSelectButton` 托管字段读，不靠顺序硬编码。
+  堆里按精确类型名匹配不到按钮时退回**类型名后缀扫描**；原生容器读不到（未挂树）时按按钮屏幕位置排序兜底。
+- 读不到角色的两种情况必须区分（否则调用方只会静默死等）：
+  `waitingReason="character_select_loading"`（容器还没子节点，真的在加载）
+  vs `waitingReason="character_select_unreadable"`（容器已有子节点却一个角色都没解析出来，`retryAfterMs=2000`，应止损上报）。
+  诊断字段在 `run.menu`：`characterContainerNative`（容器原生指针是否读到）、`characterButtonHandles`（堆里匹配到的按钮数）、
+  `characterContainerChildren`（容器原生子节点数）、`charactersUnreadable`。
 - 子菜单开合有滑入动画：动作成功判定只认"层转换已发生"（`Expected.MenuLayerIs` 等声明式转换），
   不等固定毫秒；未观察到目标层时返回 `applied_but_unverified` + `retryAfterMs`。
 

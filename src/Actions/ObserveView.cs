@@ -340,8 +340,16 @@ public static class ObserveView
     private static ObserveSnapshot BuildCharacterSelect(RunSnapshot run)
     {
         MenuPayload? menu = run.Menu;
-        if (menu is null || menu.Characters.Count == 0)
+        if (menu is null)
             return Waiting(run, "character_select_loading", 250);
+        if (menu.Characters.Count == 0)
+        {
+            // 容器里已有按钮却解析不出角色 = 读不到（不是加载中）：换一个明确原因，
+            // 调用方才能止损/上报，而不是无限静默等待。
+            return menu.CharactersUnreadable
+                ? Waiting(run, "character_select_unreadable", 2000)
+                : Waiting(run, "character_select_loading", 250);
+        }
 
         var options = new List<ObserveOption>();
         foreach (MenuCharacterInfo c in menu.Characters)
@@ -804,6 +812,23 @@ public static class ObserveView
         if (map.IsTraveling)
             return Waiting(run, "map_traveling", 300);
 
+        // 多人投票：本地已投、队友还没投完 → 此刻点任何节点都不会推进（再点只会改票）。
+        if (map.Votes is { Pending: true })
+        {
+            return new ObserveSnapshot
+            {
+                Ok = true,
+                Phase = "waiting",
+                Waiting = true,
+                WaitingReason = "waiting_other_players",
+                RetryAfterMs = 500,
+                Graph = MapGraphOf(map),
+                Player = Me(run),
+                Run = run.Run,
+                Screen = run.Screen,
+            };
+        }
+
         var options = new List<ObserveOption>();
         foreach (MapNode node in map.Nodes.Where(n => n.Reachable))
         {
@@ -812,6 +837,8 @@ public static class ObserveView
                 Id = $"map:{node.Id}",
                 Kind = "map",
                 Label = node.Type,
+                // 没有有效坐标 = 此刻点不到（离屏/原生矩形读不到），不要给"可点"的假象。
+                Enabled = node.Screen is not null,
                 Data = new Dictionary<string, object?>
                 {
                     ["row"] = node.Row,
@@ -822,26 +849,7 @@ public static class ObserveView
             });
         }
 
-        var graph = new MapGraph
-        {
-            Current = map.Current,
-            Start = map.Start,
-            Boss = map.Boss,
-            Visited = map.Visited,
-            Nodes = map.Nodes
-                .Select(n => new MapGraphNode
-                {
-                    Id = n.Id,
-                    Col = n.Col,
-                    Row = n.Row,
-                    Type = n.Type,
-                    State = n.State,
-                    Reachable = n.Reachable,
-                    Visited = n.Visited,
-                    Children = n.Children,
-                })
-                .ToList(),
-        };
+        var graph = MapGraphOf(map);
 
         return new ObserveSnapshot
         {
@@ -854,6 +862,28 @@ public static class ObserveView
             Screen = run.Screen,
         };
     }
+
+    /// <summary>地图 → 决策视图的有向图（无坐标）。</summary>
+    private static MapGraph MapGraphOf(MapSnapshot map) => new()
+    {
+        Current = map.Current,
+        Start = map.Start,
+        Boss = map.Boss,
+        Visited = map.Visited,
+        Nodes = map.Nodes
+            .Select(n => new MapGraphNode
+            {
+                Id = n.Id,
+                Col = n.Col,
+                Row = n.Row,
+                Type = n.Type,
+                State = n.State,
+                Reachable = n.Reachable,
+                Visited = n.Visited,
+                Children = n.Children,
+            })
+            .ToList(),
+    };
 
     private static ObserveSnapshot BuildRewards(RunSnapshot run)
     {
@@ -1085,6 +1115,10 @@ public static class ObserveView
         TreasurePayload? payload = run.Treasure;
         if (payload is null)
             return Waiting(run, "treasure_loading", 400);
+
+        // 多人：本地已选遗物、队友还没选完 → 再点只会改票，等队友。
+        if (payload.RelicCollectionOpen && payload.WaitingForOthers)
+            return Waiting(run, "waiting_other_players", 500);
 
         var options = new List<ObserveOption>();
         if (payload.RelicCollectionOpen)

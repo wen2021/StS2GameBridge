@@ -95,6 +95,15 @@ public sealed record TreasurePayload
     public ScreenPoint? ChestScreen { get; init; }
     public ScreenPoint? ProceedScreen { get; init; }
     public List<TreasureRelicInfo> Relics { get; init; } = new();
+    /// <summary>玩家数（TreasureRoomRelicSynchronizer._votes 条数；单人=1）。</summary>
+    public int PlayerCount { get; init; }
+    /// <summary>已投票人数（PlayerVote.voteReceived）。</summary>
+    public int VotesReceived { get; init; }
+    public bool LocalVoted { get; init; }
+    /// <summary>本地玩家投的遗物 index（null=跳过或还没投）。</summary>
+    public int? LocalVoteIndex { get; init; }
+    /// <summary>本地已选但还有队友未选：此时不应再给可执行选项。</summary>
+    public bool WaitingForOthers { get; init; }
 }
 
 public sealed record TreasureRelicInfo

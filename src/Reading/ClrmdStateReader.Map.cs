@@ -63,7 +63,7 @@ public sealed partial class ClrmdStateReader
             ulong point = h.ReadAddr(nmap, "<Point>k__BackingField");
             int pointType = point != 0 ? h.ReadInt(point, "<PointType>k__BackingField") : -1;
             int pointState = h.ReadInt(nmap, "_state");
-            ScreenPoint? screen = isOpen ? TryNativeCenter(nmap) : null;
+            ScreenPoint? screen = isOpen ? TryMapPointCenter(nmap) : null;
             raw.Add((col, row, nmap, point, pointType, pointState, screen));
             if (point != 0)
                 addrToId[point] = CoordId(col, row);
@@ -148,6 +148,50 @@ public sealed partial class ClrmdStateReader
         int actIndex = h.ReadInt(state, "_currentActIndex");
         int actFloor = h.ReadInt(state, "<ActFloor>k__BackingField");
 
+        // 多人投票：票源取各节点 VoteContainer 的已投图标（NMapPoint.ShouldDisplayPlayerVote：
+        // 投了票的玩家显示在目标点；"没投票"的玩家图标会落在当前点，所以排除当前点）。
+        MapVoteSummary? votes = null;
+        if (isOpen)
+        {
+            var voted = new Dictionary<ulong, string>(); // netId → 目标节点 id
+            foreach ((int col, int row, ulong nmap, ulong _, int _, int _, ScreenPoint? _) in raw)
+            {
+                string id = CoordId(col, row);
+                if (current is not null && id == current)
+                    continue;
+                ulong vc = h.ReadAddr(nmap, "<VoteContainer>k__BackingField");
+                if (vc == 0)
+                    continue;
+                foreach (ulong icon in h.ReadListAddrs(h.ReadAddr(vc, "_votes")))
+                {
+                    ulong player = h.ReadAddr(icon, "player");
+                    if (player == 0)
+                        continue;
+                    ulong netId = h.ReadULong(player, "<NetId>k__BackingField");
+                    if (netId != 0 && !voted.ContainsKey(netId))
+                        voted[netId] = id;
+                }
+            }
+
+            ulong localNetId = h.ReadStaticNullableULong(LocalContextType, "<NetId>k__BackingField") ?? 0;
+            int playerCount = h.ReadListAddrs(h.ReadAddr(state, "_players")).Count;
+            bool localVoted = localNetId != 0 && voted.ContainsKey(localNetId);
+            votes = new MapVoteSummary
+            {
+                PlayerCount = playerCount,
+                VotedCount = voted.Count,
+                LocalVoted = localVoted,
+                Pending = playerCount > 1 && localVoted && voted.Count < playerCount,
+                Votes = voted
+                    .Select(kv => new MapVoteInfo
+                    {
+                        Player = kv.Key.ToString(CultureInfo.InvariantCulture),
+                        Id = kv.Value,
+                    })
+                    .ToList(),
+            };
+        }
+
         string? start = nodes.FirstOrDefault(n => n.Row == nodes.Min(x => x.Row))?.Id;
         string? boss = nodes.FirstOrDefault(n => n.Type == "Boss")?.Id;
 
@@ -165,6 +209,7 @@ public sealed partial class ClrmdStateReader
             Nodes = nodes,
             Edges = edges,
             Reachable = reachableIds,
+            Votes = votes,
             Flags = new MapFlags
             {
                 GraphMismatch = graphMismatch,
@@ -172,6 +217,23 @@ public sealed partial class ClrmdStateReader
                 DictCountMismatch = countMismatch,
             },
         };
+    }
+
+    /// <summary>
+    /// 地图节点的点击点：优先"矩形 ∩ 虚拟屏"的可见中心（手牌 holder 同理），
+    /// 0×0 的特殊节点（如 <c>NBossMapPoint</c>）退化到节点自身全局原点。
+    /// 两者都越界/读不到时返回 null——绝不返回 (0,0) 或容器原点（那会点到窗口左上角）。
+    /// </summary>
+    private ScreenPoint? TryMapPointCenter(ulong managedNode)
+    {
+        if (managedNode == 0 || _helper is null || _readNative is null)
+            return null;
+        ulong native = NativeUi.NativePtr(_helper, managedNode);
+        if (native == 0)
+            return null;
+        (float X, float Y)? point = NativeUi.TryVisibleClickPoint(native, _readNative)
+                                   ?? NativeUi.TryVisibleOrigin(native, _readNative);
+        return NativeUi.ToClient(point, _window.ClientRect);
     }
 
     private const int MapPointStateTravelable = 1;

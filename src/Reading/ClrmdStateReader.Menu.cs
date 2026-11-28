@@ -94,6 +94,7 @@ public sealed partial class ClrmdStateReader
         string? selectedCharacter = null;
         bool canConfirm = false;
         int ascension = 0;
+        (bool ContainerNative, int Handles, int Children, bool Unreadable) charDiag = default;
 
         if (patchNotesOpen)
         {
@@ -116,7 +117,11 @@ public sealed partial class ClrmdStateReader
             {
                 case "NCharacterSelectScreen":
                     layer = "character_select";
-                    (characters, selectedCharacter, canConfirm) = ReadCharacterSelect(top, buttons);
+                    var cs = ReadCharacterSelect(top, buttons);
+                    characters = cs.Characters;
+                    selectedCharacter = cs.Selected;
+                    canConfirm = cs.CanConfirm;
+                    charDiag = (cs.ContainerNative, cs.Handles, cs.Children, cs.Unreadable);
                     ulong lobby = h.ReadAddr(top, "_lobby");
                     ascension = lobby != 0 ? h.ReadInt(lobby, "<Ascension>k__BackingField") : 0;
                     break;
@@ -168,11 +173,16 @@ public sealed partial class ClrmdStateReader
             CanConfirm = canConfirm,
             Ascension = ascension,
             Buttons = buttons,
+            CharacterContainerNative = charDiag.ContainerNative,
+            CharacterButtonHandles = charDiag.Handles,
+            CharacterContainerChildren = charDiag.Children,
+            CharactersUnreadable = charDiag.Unreadable,
         };
     }
 
-    /// <summary>角色选择屏：角色按钮（容器子节点顺序）+ 已选 + Embark/返回。</summary>
-    private (List<MenuCharacterInfo> Characters, string? Selected, bool CanConfirm) ReadCharacterSelect(
+    /// <summary>角色选择屏：角色按钮（容器子节点顺序）+ 已选 + Embark/返回 + 诊断。</summary>
+    private (List<MenuCharacterInfo> Characters, string? Selected, bool CanConfirm,
+        bool ContainerNative, int Handles, int Children, bool Unreadable) ReadCharacterSelect(
         ulong screen, List<MenuButtonInfo> buttons)
     {
         ClrReadHelper h = _helper!;
@@ -180,43 +190,70 @@ public sealed partial class ClrmdStateReader
         string? selected = null;
 
         Dictionary<ulong, ulong> byNative = CharButtonHandles(screen);
-        ulong containerNative = NativeUi.NativePtr(h, h.ReadAddr(screen, "_charButtonContainer"));
+        ulong container = h.ReadAddr(screen, "_charButtonContainer");
+        ulong containerNative = container != 0 ? NativeUi.NativePtr(h, container) : 0;
         ulong selectedNative = NativeUi.NativePtr(h, h.ReadAddr(screen, "_selectedButton"));
 
+        // InitCharacterButtons 逐个 AddChild 到 _charButtonContainer：原生子节点顺序 = 界面顺序。
+        List<ulong> children = containerNative != 0 && _readNative is not null
+            ? NativeUi.Children(containerNative, _readNative, 16)
+            : new List<ulong>();
+
         int index = 0;
-        foreach (ulong child in byNative.Count > 0 && containerNative != 0 && _readNative is not null
-                     ? NativeUi.Children(containerNative, _readNative, 16)
-                     : new List<ulong>())
+        foreach (ulong child in children)
         {
             // 容器里除了角色按钮还可能挂装饰节点：只认堆里搜到的 NCharacterSelectButton。
             if (!byNative.TryGetValue(child, out ulong managed))
                 continue;
-
-            string id = ReadModelEntry(h.ReadAddr(managed, "_character"));
-            bool isSelected = selectedNative != 0 && child == selectedNative;
-            if (isSelected)
-                selected = id;
-            characters.Add(new MenuCharacterInfo
-            {
-                Index = index++,
-                Id = id,
-                Locked = h.ReadBool(managed, "_isLocked"),
-                Selected = isSelected,
-                Random = h.ReadBool(managed, "<IsRandom>k__BackingField"),
-                Screen = TryNativeCenterOfNative(child),
-            });
+            characters.Add(ReadCharacterButton(managed, child, index++, selectedNative, ref selected));
         }
+
+        // 兜底：堆里找到按钮、但原生容器读不到（未挂树/父指针不一致）时，按屏幕位置排序填充，
+        // 保证 index 在多次读取间稳定（按钮是一次性创建的，位置不会变）。
+        if (characters.Count == 0 && byNative.Count > 0)
+        {
+            var fallback = byNative
+                .Select(kv => new { Native = kv.Key, Managed = kv.Value, Screen = TryNativeCenterOfNative(kv.Key) })
+                .OrderBy(x => x.Screen is null ? 1 : 0)
+                .ThenBy(x => x.Screen?.Y ?? 0)
+                .ThenBy(x => x.Screen?.X ?? 0)
+                .ToList();
+            foreach (var b in fallback)
+                characters.Add(ReadCharacterButton(b.Managed, b.Native, index++, selectedNative, ref selected));
+        }
+
+        bool unreadable = characters.Count == 0 && children.Count > 0;
 
         ulong embark = h.ReadAddr(screen, "_embarkButton");
         bool canConfirm = embark != 0 && h.ReadBool(embark, "_isEnabled");
         AddMenuButton(buttons, h, "confirm", "embark", embark);
         AddMenuButton(buttons, h, "back", "back", h.ReadAddr(screen, "_backButton"));
-        return (characters, selected, canConfirm);
+        return (characters, selected, canConfirm, containerNative != 0, byNative.Count, children.Count, unreadable);
+    }
+
+    private MenuCharacterInfo ReadCharacterButton(ulong managed, ulong native, int index,
+        ulong selectedNative, ref string? selected)
+    {
+        ClrReadHelper h = _helper!;
+        string id = ReadModelEntry(h.ReadAddr(managed, "_character"));
+        bool isSelected = selectedNative != 0 && native == selectedNative;
+        if (isSelected)
+            selected = id;
+        return new MenuCharacterInfo
+        {
+            Index = index,
+            Id = id,
+            Locked = h.ReadBool(managed, "_isLocked"),
+            Selected = isSelected,
+            Random = h.ReadBool(managed, "<IsRandom>k__BackingField"),
+            Screen = TryNativeCenterOfNative(native),
+        };
     }
 
     /// <summary>
     /// 角色选择屏按钮是运行时 Instantiate 到 _charButtonContainer 的，托管侧没有列表可达，
     /// 只能整堆枚举一次 NCharacterSelectButton 再按 NativePtr 与原生子节点对齐；按屏实例缓存。
+    /// 精确类型名对不上时（命名空间变体）退回按后缀扫描。
     /// </summary>
     private Dictionary<ulong, ulong> CharButtonHandles(ulong screen)
     {
@@ -225,7 +262,10 @@ public sealed partial class ClrmdStateReader
 
         ClrReadHelper h = _helper!;
         var map = new Dictionary<ulong, ulong>();
-        foreach (ulong managed in h.FindInstances(CharSelectButtonType, max: 16))
+        List<ulong> handles = h.FindInstances(CharSelectButtonType, max: 16);
+        if (handles.Count == 0)
+            handles = h.FindInstancesByTypeSuffix("NCharacterSelectButton", max: 16);
+        foreach (ulong managed in handles)
         {
             ulong native = NativeUi.NativePtr(h, managed);
             if (native != 0)

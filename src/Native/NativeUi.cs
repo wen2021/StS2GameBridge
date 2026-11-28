@@ -145,6 +145,21 @@ internal static class NativeUi
         return null;
     }
 
+    /// <summary>
+    /// 节点自身的全局原点（虚拟坐标）：给"自身 0×0、视觉以原点为中心"的节点兜底（如地图 boss 点）。
+    /// 只要原点落在虚拟屏内就返回；读不到/越界返回 null（不猜）。
+    /// </summary>
+    internal static (float X, float Y)? TryVisibleOrigin(ulong nativePtr, ReadNativeMemory read)
+    {
+        if (nativePtr == 0)
+            return null;
+        if (!NativePositions.TryGlobalTransform(nativePtr, read, out float gx, out float gy, out _, out _))
+            return null;
+        if (gx < 0 || gx > 1920 || gy < 0 || gy > 1080)
+            return null;
+        return (gx, gy);
+    }
+
     private static (float X, float Y)? TryVisibleCenter(ulong nativePtr, ReadNativeMemory read)
     {
         if (!NativePositions.TryGlobalTransform(nativePtr, read, out float gx, out float gy, out float sx, out float sy))

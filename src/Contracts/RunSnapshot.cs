@@ -241,6 +241,16 @@ public sealed record MenuPayload
     public bool CanConfirm { get; init; }
     /// <summary>当前激活难度（StartRunLobby.Ascension）。</summary>
     public int Ascension { get; init; }
+
+    // ---- 诊断（layer=character_select 时用来定位"读不到角色"）----------------
+    /// <summary>_charButtonContainer 的原生指针是否读到（false=屏还没挂树/字段空）。</summary>
+    public bool CharacterContainerNative { get; init; }
+    /// <summary>堆里按类型名匹配到的角色按钮实例数。</summary>
+    public int CharacterButtonHandles { get; init; }
+    /// <summary>容器原生子节点数（0=按钮还没实例化）。</summary>
+    public int CharacterContainerChildren { get; init; }
+    /// <summary>容器里有子节点却一个角色都没解析出来 → 读不到（不是加载中），调用方应止损上报。</summary>
+    public bool CharactersUnreadable { get; init; }
 }
 
 public sealed record MenuButtonInfo

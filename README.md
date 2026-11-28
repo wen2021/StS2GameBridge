@@ -355,7 +355,7 @@ GameBridge/
 - API 契约：[docs/bridge-state-api.md](docs/bridge-state-api.md)
 - 阶段与待办：[docs/handoff-fullrun-api.md](docs/handoff-fullrun-api.md)
 - **二次开发指南：[agent.md](agent.md)**（架构、代码地图、新增一屏步骤、已知坑）
-- 测试：`tools/SeqTest`（257 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
+- 测试：`tools/SeqTest`（267 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
 
 ## 运行日志
 
@@ -392,6 +392,9 @@ CLI 非 `serve` 命令只写文件、不回显，保证 stdout 只有结果 JSON
 10. **个别读取偏慢**：事件 custom 布局退化为全堆扫描 `NEventOptionButton`；休息屏可点性需枚举
     `NRestSiteButton`（几百 ms）。不要放进高频轮询。
 11. **P5 未做**：跨屏连续动作（奖励屏一口气打到下一场战斗）尚未整体冒烟（TODO T1）。
+12. **实战反馈三项待实机复验**：幕末 boss 点点击（已改用"矩形∩虚拟屏"中心 + 节点原点兜底）、
+    单人开局角色选择屏读取（加了后缀类型扫描兜底与 `character_select_unreadable`）、多人宝箱/地图投票的
+    `waiting_other_players` 语义。代码与单测已就绪，活体验证见 `docs/agent-fix-requests.md`。
 
 ## 下一步
 
