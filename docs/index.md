@@ -113,7 +113,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
   改按 `_charButtonContainer` 的原生子节点生成 `char:0..N`（选中态用 `_selectedButton` 原生指针对比），
   `canConfirm=true` 时即使 `options=[]` 也给出 `char:confirm`。**需实机复验**。
 - 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
-- Git：HEAD = `c8e758c`（输入回到 `SendInput` 单通道；选卡预览态按钮坐标多来源读取）。
+- Git：HEAD = `40d98e9`（输入回到 `SendInput` 单通道；选卡预览按钮坐标；角色屏原生子节点兜底）。
 
 ---
 
