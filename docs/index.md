@@ -105,7 +105,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
   ③ 多人宝箱/地图投票：本地已选未全员就绪时返回 `waiting_other_players`（地图 `votes` 汇总也进了 payload）。
   **这三项都只做了代码与单测，需实机复验**。
 - 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
-- Git：HEAD 见本次提交（输入回到 `SendInput` 单通道，保留手牌点击点等修复）。
+- Git：HEAD = `df89112`（输入回到 `SendInput` 单通道，保留手牌点击点等修复）。
 
 ---
 
