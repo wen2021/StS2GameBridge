@@ -122,7 +122,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
   改为优先读 NCreature 自身缓存的 `global_transform`（`0x3e8`，渲染真值，含 pivot），链累加只兜底；
   `diagnose` 打印 `frame=cached|chain`、global/chain 对比与各候选。**需实机复验四怪、Kaiser Crab、Blitz 商店**。
 - 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
-- Git：HEAD = `6f46d3a`（敌人点击锚点改回 `%CenterPos` 优先，`%Bounds` 只作诊断）。
+- Git：HEAD = `779a460`（敌人坐标改用 NCreature 缓存 `global_transform`，修正缩放容器 pivot 偏移）。
 
 ---
 
