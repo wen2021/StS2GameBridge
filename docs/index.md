@@ -117,7 +117,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
   新增 `GET /api/diagnose`。Blitz 商店读 `_blitzEntries` + `%BlitzSlots`，暴露 `isBlitz/choicesRemaining`。
   **需实机复验四怪、Kaiser Crab、Blitz 商店**。
 - 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
-- Git：HEAD = `40d98e9`（输入回到 `SendInput` 单通道；选卡预览按钮坐标；角色屏原生子节点兜底）。
+- Git：HEAD = `847628a`（敌人定位托管字段锚点 + `/api/diagnose`；Blitz 商店适配）。
 
 ---
 
