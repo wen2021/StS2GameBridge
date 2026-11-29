@@ -119,7 +119,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
   不能当点击锚点**；锚点优先级改为 `%CenterPos` → 子树 Hitbox → NCreature 原点，bounds 只进 `diagnose` 候选。
   **需实机复验四怪、Kaiser Crab、Blitz 商店**。
 - 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
-- Git：HEAD = `847628a`（敌人定位托管字段锚点 + `/api/diagnose`；Blitz 商店适配）。
+- Git：HEAD = `6f46d3a`（敌人点击锚点改回 `%CenterPos` 优先，`%Bounds` 只作诊断）。
 
 ---
 
