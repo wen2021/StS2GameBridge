@@ -161,6 +161,65 @@ boss 节点（`NBossMapPoint` 一类特殊节点）自身尺寸为 0×0，与已
 
 ---
 
+## 5. 休息处升级选卡（NDeckUpgradeSelectScreen）预览态确认/取消无坐标（P0，流程卡死）
+
+- 发现版本：`df89112`（2026-11-29 实机，单人局 `rest:SMITH`）
+
+### 现象
+
+- 休息处点 `rest:SMITH` 进入选卡屏，选中一张牌后进入**升级预览层**（牌面对比 + 右侧绿色确认按钮）。
+- 之后所有动作都无效，agent 只能反复 wait：
+  ```
+  执行 card_select:0 → selected
+  执行 card_select:confirm → failed（preview confirm button coordinate unavailable）
+  执行 card_select:cancel  → applied_but_unverified（declared transition 'card_select:closed' not observed）
+  ```
+- 桥日志里 cancel 的点击坐标在窗口外：
+  ```
+  [input] click left x1 client=-85,552 screen=440,609
+  ```
+
+### 实测数据
+
+- `/api/run` 的 `cardSelect`：
+  ```
+  kind=NDeckUpgradeSelectScreen, minSelect=1, maxSelect=1, selectedCount=1, previewActive=true
+  confirmScreen=null, previewConfirmScreen=null, cancelScreen={x:-85,y:552}
+  ```
+- 截图（`/api/capture`）确认：预览层右侧确实有绿色确认按钮，人工用 `POST /api/input/click {"x":1322,"y":559}`
+  点击后升级立即生效（`STRIKE_IRONCLAD upgraded=true`，screen 回到 `rest`）。
+  即坐标可点，只是桥没读出来。
+
+### 定位
+
+- [src/Reading/ClrmdStateReader.Screens.cs](../src/Reading/ClrmdStateReader.Screens.cs#L794-L796) 用固定字段名读按钮：
+  ```csharp
+  ConfirmScreen = TryNativeCenter(h.ReadAddr(screen, "_confirmButton")),
+  PreviewConfirmScreen = TryNativeCenter(h.ReadAddr(screen, "_previewConfirmButton")),
+  CancelScreen = TryNativeCenter(h.ReadAddr(screen, "_closeButton")),
+  ```
+  `NDeckUpgradeSelectScreen` 上这三个字段至少有两个读不到/位置失真（`_closeButton` 给出窗口外 x=-85）。
+- [src/Actions/ScreenActions.cs](../src/Actions/ScreenActions.cs#L359-L378) 预览态只认 payload 里的两个坐标，
+  都为空就直接 `Fail("preview confirm button coordinate unavailable")`，没有兜底。
+- `observe` 仍把 `card_select:confirm` / `card_select:cancel` 标为 `enabled=true`，agent 会一直重试。
+
+### 修改要求
+
+1. 按钮坐标改为**多来源兜底**：固定字段 → 预览层的原生子节点按类型名/位置扫描（右侧居中、绿色确认样式）→
+   与 `TryMapPointCenter` 同样的"矩形∩虚拟屏中心 + 原点兜底"策略；读不到就返回 `null` 而不是窗口外坐标。
+2. 所有按钮坐标出口统一做客户区范围校验（x/y 落在 `Window.ClientRect` 内），越界即视为不可用。
+3. `observe` 里坐标不可用的 `card_select:confirm` / `card_select:cancel` 标 `enabled=false` 并给原因，
+   避免 agent 反复点。
+4. 若预览态确实无法确认，给专用错误码（如 `preview_confirm_unavailable`），让上层能止损而不是无限 wait。
+
+### 验收
+
+- 休息处升级：选牌 → 预览 → `card_select:confirm` 一次成功，牌变为 `upgraded=true`，screen 回到 `rest`。
+- 预览态 `card_select:cancel` 能真正退回选卡屏（或明确 `enabled=false` + 原因）。
+- 其它使用 `NDeck*` 选卡屏的场景（事件/商店删牌等）不回归。
+
+---
+
 ## 附：agent 侧已有的容错（供参考，不替代桥修复）
 
 - 同一动作连续 2 次 `applied_but_unverified` → 本屏内屏蔽该动作 + 静默 8 秒（期间只读状态、不调模型）。

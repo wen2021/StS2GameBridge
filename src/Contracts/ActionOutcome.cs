@@ -74,4 +74,8 @@ public static class Codes
     public const string BadVersion = "bad_version";
     /// <summary>读状态失败（附加到了进程但读取报错）。</summary>
     public const string StateReadFailed = "state_read_failed";
+    /// <summary>预览态确认按钮读不到有效坐标（按钮未挂树/坐标在窗口外）。</summary>
+    public const string PreviewConfirmUnavailable = "preview_confirm_unavailable";
+    /// <summary>预览态取消按钮读不到有效坐标（按钮未挂树/坐标在窗口外）。</summary>
+    public const string PreviewCancelUnavailable = "preview_cancel_unavailable";
 }

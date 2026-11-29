@@ -26,7 +26,7 @@ $env:GAMEBRIDGE_LOG='D:\makemod\sthes2\tools\GameBridge\gamebridge.log'   # 可�
 
 # 构建
 dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
-# 断言（249 条，不碰游戏）
+# 断言（252 条，不碰游戏）
 dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
 
 # 单次 CLI（必须用 dotnet exec，别用 apphost exe）
@@ -78,7 +78,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 
 | 路径 | 用途 |
 | --- | --- |
-| `tools/SeqTest/` | 249 条断言（假读器 + 真 HTTP 路径 + observe 就绪守卫） |
+| `tools/SeqTest/` | 252 条断言（假读器 + 真 HTTP 路径 + observe 就绪守卫） |
 | `tools/NativeProbe/` | 原生节点树勘察探针 |
 | `tools/CardCatalogCheck/` | 卡目录编译自检 |
 | `sthes2/docs/full-decomp/`、`docs/dc/` | 反编译参考（3899 文件；根目录 `decomp/` 是过期 0.113.1，别用） |
@@ -95,7 +95,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 - 通用文本：`GET /api/text` / CLI `text` 已活体验证（cards/relics/potions/powers/events 跨表、变量缺失如实标注）。
 - 手牌选择态（`hand_select`）：改为按 uid 点 holder 命中区 + `_selectedCards` 回读校验，补了事件房内嵌战斗入口与
   `select:cancel`。**holder 点击与取消入口尚未实机跑过滤型选牌**（需要一张能触发从手牌选牌的牌）。
-- 测试：**249 断言全绿**；构建 0 错误（3 条既有可空性警告）。
+- 测试：**252 断言全绿**；构建 0 错误（3 条既有可空性警告）。
 - 输入通道：只有 `SendInput` 一条，发送前 `EnsureForeground`（切不到前台就拒绝，细节见 `bridge-state-api.md §25`）。
   2026-11-29 实机证明游戏窗口非前台时 Godot 忽略 `PostMessage` 投递的键盘消息，后台通道与自动回退已整体移除，
   `--input` / `inputprobe` 参数不存在。手牌 holder 几何中心落在虚拟屏下沿之外、导致 `hand_select` 点空的问题
@@ -104,6 +104,10 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
   ② 角色选择屏读不到角色：加了后缀类型扫描兜底 + 四项诊断字段 + `character_select_unreadable` 明确等待原因；
   ③ 多人宝箱/地图投票：本地已选未全员就绪时返回 `waiting_other_players`（地图 `votes` 汇总也进了 payload）。
   **这三项都只做了代码与单测，需实机复验**。
+- 实战反馈第 5 条（`df89112` 实机，休息处升级）：预览态确认/取消坐标改为多来源读取
+  （单/多张预览的 `_single|_multiPreview{Confirm,Cancel}Button` → 容器子节点 → 主确认），
+  按钮坐标统一做客户区校验，预览取消改点 `previewCancelScreen` 并以 `previewActive=false` 验证；
+  `observe` 对无坐标的 confirm/cancel 标 `enabled=false` + `data.reason`。**需实机复验**。
 - 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
 - Git：HEAD = `df89112`（输入回到 `SendInput` 单通道，保留手牌点击点等修复）。
 
@@ -161,7 +165,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 ### 6.2 开发纪律
 
 1. 改任何 payload 字段 → 立刻同步 `docs/bridge-state-api.md` + `README.md` + 断言，否则调用方和文档一起烂。
-2. 每次改动后必须跑：构建 + `SeqTest` 249 断言，全绿才算完成。
+2. 每次改动后必须跑：构建 + `SeqTest` 252 断言，全绿才算完成。
 3. 单测覆盖不到 UI/坐标，**涉及坐标的改动必须活体验证**（`observe` → `act` → `run` → 看日志 `[input]` 的真实点击坐标）。
 4. 新增一屏严格按 `agent.md §7` 的八步走，别自创流程。
 5. 先重读、不预测：每个动作前后都以真实快照为准，成功标准是"观测到状态变化"，不是"点了就当成功"。

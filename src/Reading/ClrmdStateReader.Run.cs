@@ -767,7 +767,15 @@ public sealed partial class ClrmdStateReader
     {
         if (nativePtr == 0 || _readNative is null)
             return null;
-        return NativeUi.ToClient(NativeUi.TryClickPoint(nativePtr, _readNative), _window.ClientRect);
+        if (NativeUi.ToClient(NativeUi.TryClickPoint(nativePtr, _readNative), _window.ClientRect) is not { } point)
+            return null;
+        // 统一出口校验：落到客户区外（如预览态被禁用的 %Close 在 x=-85）一律视为不可用，不返回窗口外坐标。
+        GameWindow.Rect client = _window.ClientRect;
+        return !client.IsEmpty
+               && point.X >= 0 && point.Y >= 0
+               && point.X < client.Width && point.Y < client.Height
+            ? point
+            : null;
     }
 
     /// <summary>

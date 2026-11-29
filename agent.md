@@ -26,7 +26,7 @@ $env:DOTNET_CLI_HOME='D:\makemod\sthes2\.dotnet_home'
 $env:NUGET_PACKAGES='D:\makemod\sthes2\.nuget\packages'
 dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
 
-# 单测（当前 249 断言）
+# 单测（当前 252 断言）
 dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
 
 # 一次性 CLI（stdout 只有 JSON）
@@ -100,7 +100,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 | `src/Actions/ScreenActions.cs` | 各屏动作实现（五重校验 + 轮询验证 + 指纹） |
 | `src/Actions/GameActions.cs` / `SequencePlayer.cs` | 战斗动作与批量序列（回合纪律在这里） |
 | `src/Contracts/RunSnapshot.cs` / `ScreenPayloads.cs` / `ActionOutcome.cs` | 输出契约（改字段要同步文档） |
-| `../SeqTest/Program.cs` | 假读器 + HTTP 断言（249 条） |
+| `../SeqTest/Program.cs` | 假读器 + HTTP 断言（252 条） |
 
 ## 5. 核心约定
 
@@ -143,7 +143,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 ## 8. 测试
 
 - `SeqTest` 启动假 `BridgeServer` + `FakeRunReader`，通过真实 HTTP 路径断言；
-  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 249）。
+  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 252）。
 - 单测不碰游戏，不验证真实坐标/UI；**UI 相关必须活体验证**。
 - 活体验证建议顺序：`observe` 看 phase → `act` → `run` 读状态 → 日志看 `[input]` 点击坐标。
 
@@ -170,6 +170,10 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
     否则 boss 点会被判无效，退化到 `%SpriteContainer`（Node2D）子树后全局塌成 (0,0)，点成窗口左上角。
 13. **后台键盘不可用**：`PostMessage` 投递的 `WM_KEYDOWN` 在 Godot 窗口非前台时会被忽略（2026-11-29 实机），
     所以后台通道与回退策略已整体移除；别再加回去，`--input` 参数也已不存在。
+14. **预览态按钮字段按屏型不同**：`NDeckUpgradeSelectScreen` / `NDeckEnchantSelectScreen` 用
+    `_single|_multiPreview{Confirm,Cancel}Button`（没有 `_previewConfirmButton`），预览时 `%Close` 会被禁用且坐标跑到窗口外。
+    一律走 `ClrmdStateReader.ReadPreviewButtons`（字段链 → 容器子节点 `Confirm`/`Cancel` → 主确认兜底），
+    坐标出口统一做客户区范围校验；取消预览用 `previewCancelScreen`，不要点 `%Close`。
 
 ## 10. 文档索引
 

@@ -140,8 +140,10 @@ public sealed record CardSelectPayload
     public bool CanSkip { get; init; }
     /// <summary>主确认按钮（%Confirm）客户区中心；预览态下不可点。</summary>
     public ScreenPoint? ConfirmScreen { get; init; }
-    /// <summary>预览态确认按钮（%PreviewConfirm）客户区中心。</summary>
+    /// <summary>预览态确认按钮（%PreviewConfirm / NDeckUpgrade|Enchant 的 single|multi PreviewConfirm）客户区中心。</summary>
     public ScreenPoint? PreviewConfirmScreen { get; init; }
+    /// <summary>预览态取消按钮（退回选卡网格）；预览态下用它，不用被禁用的 %Close。</summary>
+    public ScreenPoint? PreviewCancelScreen { get; init; }
     /// <summary>关闭/取消按钮（%Close，Cancelable 时可用）客户区中心。</summary>
     public ScreenPoint? CancelScreen { get; init; }
     /// <summary>网格可视区（客户区纵向范围与中心），执行层滚动判定用。</summary>

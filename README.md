@@ -217,7 +217,8 @@ POST /api/action/pick-card-reward      {"index":1}
 点击坐标不遍历卡牌节点，按 `NCardGrid.UpdateGridPositions` 公式算：
 `cardSize = 300×422 × smallScale(0.8)`、`CardPadding=40`、`columns=(scrollW+40)/(cardW+40)`；
 可视区取 `NCardGrid` 自身矩形，不可见时 `direction=above|below` → `act` 内部滚轮滚动后重读。
-选满 `maxSelect` 时 `NDeck*` 家族自动进预览层（`previewActive=true`），确认要点 `%PreviewConfirm`。
+选满 `maxSelect` 时 `NDeck*` 家族自动进预览层（`previewActive=true`），确认点预览确认按钮、
+取消点预览取消按钮（升级/附魔屏是 `_single|_multiPreview{Confirm,Cancel}Button`，此时 `%Close` 被禁用）。
 
 整组选牌屏（`NChooseABundleSelectionScreen`，Neow 卷轴箱）：`cardSelect.bundles` 给每组卡的 id 列表与中心，
 `card_select:<i>` 选组、`card_select:confirm` 确认；组坐标优先取 `_bundleRow` 的原生子节点。
@@ -349,7 +350,7 @@ GameBridge/
 - API 契约：[docs/bridge-state-api.md](docs/bridge-state-api.md)
 - 阶段与待办：[docs/handoff-fullrun-api.md](docs/handoff-fullrun-api.md)
 - **二次开发指南：[agent.md](agent.md)**（架构、代码地图、新增一屏步骤、已知坑）
-- 测试：`tools/SeqTest`（249 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
+- 测试：`tools/SeqTest`（252 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
 
 ## 运行日志
 

@@ -674,6 +674,7 @@ public sealed partial class ClrmdStateReader
                 PreviewActive = chosen,
                 ConfirmEnabled = false,
                 PreviewConfirmScreen = TryNativeCenter(h.ReadAddr(screen, "_previewConfirmButton")),
+                PreviewCancelScreen = TryNativeCenter(h.ReadAddr(screen, "_previewCancelButton")),
                 CancelScreen = TryNativeCenter(h.ReadAddr(screen, "_previewCancelButton")),
                 SkipScreen = TryNativeCenter(h.ReadAddr(screen, "_skipButton")),
                 CanSkip = h.ReadBool(screen, "_canSkip"),
@@ -778,6 +779,13 @@ public sealed partial class ClrmdStateReader
         int? gridTop = viewport ? NativeUi.ToClient((vLeft, vTop), _window.ClientRect)?.Y : null;
         int? gridBottom = viewport ? NativeUi.ToClient((vLeft, vBottom), _window.ClientRect)?.Y : null;
 
+        // NDeckCardSelectScreen 家族：选满 MaxSelect 即自动弹预览层（OnCardClicked）。
+        bool previewActive = kind.StartsWith("NDeck", StringComparison.Ordinal)
+                             && prefsRead && max > 0 && selectedCount >= max;
+        (ScreenPoint? previewConfirm, ScreenPoint? previewCancel) = previewActive
+            ? ReadPreviewButtons(screen, max)
+            : (null, null);
+
         return new CardSelectPayload
         {
             Kind = kind,
@@ -786,18 +794,77 @@ public sealed partial class ClrmdStateReader
             PrefsRead = prefsRead,
             Cancelable = cancelable,
             SelectedCount = selectedCount,
-            // NDeckCardSelectScreen 家族：选满 MaxSelect 即自动弹预览层（OnCardClicked）。
-            PreviewActive = kind.StartsWith("NDeck", StringComparison.Ordinal)
-                            && prefsRead && max > 0 && selectedCount >= max,
+            PreviewActive = previewActive,
             ConfirmEnabled = prefsRead && min != max && selectedCount >= min,
             Cards = infos,
             ConfirmScreen = TryNativeCenter(h.ReadAddr(screen, "_confirmButton")),
-            PreviewConfirmScreen = TryNativeCenter(h.ReadAddr(screen, "_previewConfirmButton")),
+            PreviewConfirmScreen = previewConfirm,
+            PreviewCancelScreen = previewCancel,
             CancelScreen = TryNativeCenter(h.ReadAddr(screen, "_closeButton")),
             GridTopY = gridTop,
             GridBottomY = gridBottom,
             GridCenter = gridCenter,
         };
+    }
+
+    /// <summary>
+    /// 预览层确认/取消按钮坐标（按优先级多来源兜底）：
+    ///   1. NDeckUpgradeSelectScreen / NDeckEnchantSelectScreen：_single|_multiPreview{Confirm,Cancel}Button
+    ///      （按 MaxSelect==1 选 single/multi，另一个兜底）；
+    ///   2. 其它 NDeck* / 整组选牌屏：_preview{Confirm,Cancel}Button；
+    ///   3. 预览容器里名为 Confirm/Cancel 的原生子节点（容器字段读得到时）；
+    ///   4. 主确认 _confirmButton（预览确认与主确认重合的屏）。
+    /// 坐标统一走 TryNativeCenter（带客户区范围校验），读不到/越界返回 null，绝不返回窗口外坐标。
+    /// </summary>
+    private (ScreenPoint? Confirm, ScreenPoint? Cancel) ReadPreviewButtons(ulong screen, int max)
+    {
+        ClrReadHelper h = _helper!;
+        bool single = max == 1;
+
+        ulong confirm = h.ReadAddr(screen, single ? "_singlePreviewConfirmButton" : "_multiPreviewConfirmButton");
+        if (confirm == 0)
+            confirm = h.ReadAddr(screen, single ? "_multiPreviewConfirmButton" : "_singlePreviewConfirmButton");
+        if (confirm == 0)
+            confirm = h.ReadAddr(screen, "_previewConfirmButton");
+
+        ulong cancel = h.ReadAddr(screen, single ? "_singlePreviewCancelButton" : "_multiPreviewCancelButton");
+        if (cancel == 0)
+            cancel = h.ReadAddr(screen, single ? "_multiPreviewCancelButton" : "_singlePreviewCancelButton");
+        if (cancel == 0)
+            cancel = h.ReadAddr(screen, "_previewCancelButton");
+
+        ScreenPoint? confirmAt = TryNativeCenter(confirm);
+        ScreenPoint? cancelAt = TryNativeCenter(cancel);
+
+        if (_readNative is not null && (confirmAt is null || cancelAt is null))
+        {
+            foreach (string field in new[]
+                     {
+                         single ? "_upgradeSinglePreviewContainer" : "_upgradeMultiPreviewContainer",
+                         single ? "_enchantSinglePreviewContainer" : "_enchantMultiPreviewContainer",
+                     })
+            {
+                ulong container = h.ReadAddr(screen, field);
+                ulong native = container != 0 ? NativeUi.NativePtr(h, container) : 0;
+                if (native == 0)
+                    continue;
+                if (confirmAt is null)
+                {
+                    ulong button = NativeUi.FindDescendant(native, "Confirm", _readNative, 3);
+                    if (button != 0)
+                        confirmAt = TryNativeCenterOfNative(button);
+                }
+                if (cancelAt is null)
+                {
+                    ulong button = NativeUi.FindDescendant(native, "Cancel", _readNative, 3);
+                    if (button != 0)
+                        cancelAt = TryNativeCenterOfNative(button);
+                }
+            }
+        }
+
+        confirmAt ??= TryNativeCenter(h.ReadAddr(screen, "_confirmButton"));
+        return (confirmAt, cancelAt);
     }
 
     // ---- 原生子节点坐标 -----------------------------------------------------

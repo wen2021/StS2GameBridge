@@ -193,6 +193,10 @@ public static class Expected
     /// <summary>选卡屏关闭。</summary>
     public static Transition CardSelectClosed => new("card_select:closed", (_, a) => a.Screen != "card_select");
 
+    /// <summary>预览层取消：回到选卡网格（或整屏已关闭）。</summary>
+    public static Transition CardPreviewClosed => new("card_select:preview_closed", (_, a) =>
+        a.Screen != "card_select" || a.CardSelect is { PreviewActive: false });
+
     /// <summary>遗物三选一结束。</summary>
     public static Transition RelicSelectClosed => new("relic_select:closed", (_, a) => a.Screen != "relic_select");
 

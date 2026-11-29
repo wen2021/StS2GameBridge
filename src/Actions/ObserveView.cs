@@ -784,9 +784,39 @@ public static class ObserveView
 
         var also = new List<ObserveOption>();
         if (p.PreviewActive || p.ConfirmEnabled)
-            also.Add(new ObserveOption { Id = "card_select:confirm", Kind = "confirm", Label = "confirmSelection" });
+        {
+            ScreenPoint? confirmAt = p.PreviewActive ? p.PreviewConfirmScreen ?? p.ConfirmScreen : p.ConfirmScreen;
+            also.Add(new ObserveOption
+            {
+                Id = "card_select:confirm",
+                Kind = "confirm",
+                Label = "confirmSelection",
+                Enabled = confirmAt is not null,
+                Data = confirmAt is null
+                    ? new Dictionary<string, object?>
+                    {
+                        ["reason"] = p.PreviewActive ? "preview_confirm_unavailable" : "confirm_unavailable",
+                    }
+                    : null,
+            });
+        }
         if (p.Cancelable)
-            also.Add(new ObserveOption { Id = "card_select:cancel", Kind = "cancel", Label = "cancelSelection" });
+        {
+            ScreenPoint? cancelAt = p.PreviewActive ? p.PreviewCancelScreen : p.CancelScreen;
+            also.Add(new ObserveOption
+            {
+                Id = "card_select:cancel",
+                Kind = "cancel",
+                Label = "cancelSelection",
+                Enabled = cancelAt is not null,
+                Data = cancelAt is null
+                    ? new Dictionary<string, object?>
+                    {
+                        ["reason"] = p.PreviewActive ? "preview_cancel_unavailable" : "cancel_unavailable",
+                    }
+                    : null,
+            });
+        }
         if (p.CanSkip)
             also.Add(new ObserveOption { Id = "card_select:skip", Kind = "skip", Label = "skipSelection" });
 

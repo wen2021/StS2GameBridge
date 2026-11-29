@@ -423,6 +423,8 @@ POST /api/act {"id":"endturn"}
 | `already_selected` | 这张牌已在已选集合里 | 丢弃该选择 |
 | `bad_version` | 调用方给的 `version` 解析不了 | 用最新 `stateVersion` 重发 |
 | `state_read_failed` | 已附加到进程但读取报错 | 重读；持续失败按附加断开处理 |
+| `preview_confirm_unavailable` | 选卡预览态确认按钮读不到有效坐标 | 不要重点；上报/等下一帧，或 `card_select:cancel` |
+| `preview_cancel_unavailable` | 选卡预览态取消按钮读不到有效坐标 | 不要重点；上报/等下一帧 |
 
 未归类的失败 `code` 为 `null`，此时按 `status` 分支即可。
 
@@ -643,6 +645,7 @@ POST /api/act {"id":"endturn"}
   ],
   "confirmScreen": { "x": 1446, "y": 552 },
   "previewConfirmScreen": { "x": 1318, "y": 552 },
+  "previewCancelScreen": { "x": 600, "y": 552 },
   "cancelScreen": { "x": 43, "y": 552 },
   "gridTopY": 57, "gridBottomY": 764, "gridCenter": { "x": 680, "y": 410 }
 }
@@ -657,7 +660,12 @@ POST /api/act {"id":"endturn"}
 - `visible`/`direction`：用 `NCardGrid` 自身矩形当可视区（滚动容器是内容层，`Position.Y` 即滚动量），
   不可见时给 `above|below` 供执行层滚轮滚动。
 - `previewActive`：`NDeck*` 屏且 `selectedCount >= maxSelect`（`OnCardClicked` 自动弹预览）。
-- 按钮坐标（`%Confirm` / `%PreviewConfirm` / `%Close`）只在执行层点击时读取，不进决策视图。
+- 预览按钮按屏型多来源读取：`NDeckUpgradeSelectScreen` / `NDeckEnchantSelectScreen` 用
+  `_singlePreview{Confirm,Cancel}Button`（`maxSelect==1`）或 `_multiPreview{Confirm,Cancel}Button`，
+  其它 NDeck* 用 `_preview{Confirm,Cancel}Button`，再兜底扫预览容器里名为 `Confirm`/`Cancel` 的原生子节点。
+  预览态下 `%Close` 被禁用（实测坐标会跑到窗口外 x=-85），取消必须点 `previewCancelScreen`。
+- 所有按钮坐标统一做客户区范围校验：落在窗口外一律给 `null`（不再输出窗口外坐标）。
+- 按钮坐标（`%Confirm` / `%PreviewConfirm` / `%PreviewCancel` / `%Close`）只在执行层点击时读取，不进决策视图。
 - 非网格类选卡屏（`NChooseACardSelectionScreen` / `NChooseABundleSelectionScreen`）没有 `_grid`，
   payload 只给 `kind`，`observe` 走 unsupported。
 
@@ -667,7 +675,9 @@ POST /api/act {"id":"endturn"}
   不可见时自动滚轮滚动（Win32 向下=负值），每次滚动后重读快照，最多 12 次。
 - `{"id":"card_select:confirm"}`：预览态点 `%PreviewConfirm` 并轮询离开该屏；
   非预览态点 `%Confirm`（要求 `confirmEnabled`）并轮询 `previewActive==true`。
-- `{"id":"card_select:cancel"}`：点 `%Close`（要求 `cancelable`）。
+- `{"id":"card_select:cancel"}`：预览态点 `previewCancelScreen`（退回网格，`status=preview_cancelled`，
+  以 `previewActive` 变 false 为成功）；非预览态点 `%Close`（要求 `cancelable`）。预览按钮读不到坐标时
+  返回 `preview_confirm_unavailable` / `preview_cancel_unavailable`，`observe` 对应选项 `enabled=false` 并带 `data.reason`。
 - 实测：商店删卡 → 25 张牌 → `card_select:19` 选中 CORRUPTION+（自动滚动到第 4 行）
   → `card_select:confirm` → 回商店，牌组 25→24、金币 238→163。
 

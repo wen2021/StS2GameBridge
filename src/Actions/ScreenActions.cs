@@ -375,7 +375,7 @@ public sealed class ScreenActions
             // 兜底：预览确认与主确认重合时，用主确认按钮的坐标。
             previewAt ??= payload.ConfirmScreen;
             if (previewAt is null)
-                return Fail("preview confirm button coordinate unavailable");
+                return Fail("preview confirm button coordinate unavailable", Codes.PreviewConfirmUnavailable);
             ScreenPoint at = previewAt;
             _input.Click(at.X, at.Y);
             RunSnapshot after = WaitFor(latest, s => Expected.CardSelectClosed.Holds(before, s), ChangeTimeoutMs, out bool done);
@@ -413,7 +413,10 @@ public sealed class ScreenActions
         };
     }
 
-    /// <summary>card_select:cancel：点 %Close 取消整屏选择（仅 Cancelable 时有意义）。</summary>
+    /// <summary>
+    /// card_select:cancel：预览态点预览层取消（退回网格，%Close 此时被禁用）；
+    /// 非预览态点 %Close 取消整屏（仅 Cancelable 时有意义）。
+    /// </summary>
     public ActionOutcome CancelCardSelect()
     {
         RunSnapshot before = _run.ReadRun();
@@ -427,6 +430,43 @@ public sealed class ScreenActions
             return Fail("card_select payload unavailable");
         if (!payload.Cancelable)
             return Fail("this selection is not cancelable");
+
+        if (payload.PreviewActive)
+        {
+            // 预览层刚弹出时按钮可能还在滑入/布局中，坐标会短暂读不到：轮询等它出现。
+            ScreenPoint? previewAt = payload.PreviewCancelScreen;
+            RunSnapshot latest = before;
+            for (int i = 0; previewAt is null && i < 8; i++)
+            {
+                Thread.Sleep(PollMs);
+                RunSnapshot again = _run.ReadRun();
+                if (!again.Ok)
+                    continue;
+                latest = again;
+                previewAt = again.CardSelect?.PreviewCancelScreen;
+                if (again.CardSelect is null || !again.CardSelect.PreviewActive)
+                    break;
+            }
+            if (previewAt is null)
+                return Fail("preview cancel button coordinate unavailable", Codes.PreviewCancelUnavailable);
+
+            ScreenPoint clickAt = previewAt;
+            _input.Click(clickAt.X, clickAt.Y);
+            RunSnapshot after = WaitFor(latest, s => Expected.CardPreviewClosed.Holds(before, s), ChangeTimeoutMs, out bool closed);
+            return new ActionOutcome
+            {
+                Ok = closed,
+                Status = closed ? "preview_cancelled" : "applied_but_unverified",
+                ClickedAt = clickAt,
+                ScreenBefore = before.Screen,
+                ScreenAfter = after.Ok ? after.Screen : null,
+                Reason = closed ? null : $"declared transition '{Expected.CardPreviewClosed.Name}' not observed after click",
+                RetryAfterMs = closed ? null : PollMs,
+                SnapshotAfter = after,
+                InputSent = true,
+            };
+        }
+
         if (payload.CancelScreen is null)
             return Fail("cancel button coordinate unavailable");
 
