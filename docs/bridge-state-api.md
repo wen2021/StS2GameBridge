@@ -912,6 +912,10 @@ POST /api/act {"id":"endturn"}
 - 角色按钮顺序 = `NCharacterSelectScreen._charButtonContainer` 子节点顺序（= `ModelDb.AllCharacters` 顺序 + 末尾随机按钮），
   角色 id / 锁定 / 选中 / 随机都从 `NCharacterSelectButton` 托管字段读，不靠顺序硬编码。
   堆里按精确类型名匹配不到按钮时退回**类型名后缀扫描**；原生容器读不到（未挂树）时按按钮屏幕位置排序兜底。
+  托管实例一个都搜不到（`characterButtonHandles==0`）时**不再依赖托管映射**：直接按 `_charButtonContainer`
+  的原生子节点生成 `char:0..N`（选中态用 `_selectedButton` 原生指针对比；角色名读不到就退化成 `char<i>`）。
+- 角色列表读不到但 `canConfirm=true` 且 Embark 坐标可读时：`observe` 仍返回 `phase=character_select`，
+  `options=[]`、`also` 至少含 `char:confirm`（当前已选角色可直接开局），不再整屏 `waiting`。
 - 读不到角色的两种情况必须区分（否则调用方只会静默死等）：
   `waitingReason="character_select_loading"`（容器还没子节点，真的在加载）
   vs `waitingReason="character_select_unreadable"`（容器已有子节点却一个角色都没解析出来，`retryAfterMs=2000`，应止损上报）。

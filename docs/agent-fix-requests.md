@@ -80,6 +80,29 @@ boss 节点（`NBossMapPoint` 一类特殊节点）自身尺寸为 0×0，与已
 - 进入角色选择屏后 2 秒内，`observe` 返回 `phase=character_select`，`options` 含 `char:0..N`，`also` 含 `char:confirm`。
 - 能完成"选角色 → 开始游戏"全流程（`char:N` → `char:confirm` → 进入地图）。
 
+### 复验（`c8e758c`，2026-11-29 13:34，仍未修好）
+
+- 失败后回到角色选择屏，`observe` 持续返回（agent 日志刷了 10 次 `等待 2000ms（character_select_unreadable）`）：
+  ```
+  phase=waiting, interactive=false, waitingReason=character_select_unreadable, options=[]
+  ```
+- 同一时刻 `/api/run.menu` 诊断字段：
+  ```
+  layerType=NCharacterSelectScreen, characterContainerNative=true,
+  characterButtonHandles=0, characterContainerChildren=7, charactersUnreadable=true,
+  buttons=[confirm@1318,552, back@46,554], canConfirm=true
+  ```
+- 结论：诊断生效了（不再死等 loading），但**角色列表仍为空**——原生容器有 7 个子节点，
+  托管按钮实例扫描为 0，兜底没有把原生子节点转成角色项。
+- 人工点击 (1318,552) 确认（默认已选铁甲战士）可正常开局，说明屏上确实有选中角色。
+
+修改要求补充：
+
+1. `characterButtonHandles==0` 时直接从 `_charButtonContainer` 的原生子节点生成 `char:0..N`
+   （不必依赖托管实例映射），角色名/血量可从子节点矩形位置或按钮实例字段补齐。
+2. `canConfirm=true` 时至少给出 `char:confirm`，哪怕角色列表读不到，也别让整屏不可交互。
+3. 复验标准同前，必须在真实"失败后重开"路径上验证（这次就是该路径）。
+
 ---
 
 ## 3. 多人宝箱 / 地图投票缺少"等待队友"语义（P1，导致重复决策）

@@ -21,6 +21,8 @@ public sealed partial class ClrmdStateReader
     /// <summary>角色按钮 nativePtr → 托管地址；按角色选择屏实例缓存（换屏/重开必换实例）。</summary>
     private ulong _charButtonsScreen;
     private Dictionary<ulong, ulong> _charButtons = new();
+    /// <summary>上次整堆扫描时间：空结果也做短缓存，避免每次 observe 都扫两遍全堆。</summary>
+    private DateTime _charButtonsProbedUtc;
 
     private RunSnapshot ReadMenuScreen(ulong menu)
     {
@@ -208,7 +210,7 @@ public sealed partial class ClrmdStateReader
             characters.Add(ReadCharacterButton(managed, child, index++, selectedNative, ref selected));
         }
 
-        // 兜底：堆里找到按钮、但原生容器读不到（未挂树/父指针不一致）时，按屏幕位置排序填充，
+        // 兜底一：堆里找到按钮、但原生容器读不到（未挂树/父指针不一致）时，按屏幕位置排序填充，
         // 保证 index 在多次读取间稳定（按钮是一次性创建的，位置不会变）。
         if (characters.Count == 0 && byNative.Count > 0)
         {
@@ -220,6 +222,29 @@ public sealed partial class ClrmdStateReader
                 .ToList();
             foreach (var b in fallback)
                 characters.Add(ReadCharacterButton(b.Managed, b.Native, index++, selectedNative, ref selected));
+        }
+
+        // 兜底二：托管实例一个都搜不到（characterButtonHandles==0）时，不再依赖托管映射，
+        // 直接按 _charButtonContainer 的原生子节点生成 char:0..N。选中态仍可靠——_selectedButton
+        // 是屏对象字段，原生指针可直接比对；角色名读不到就用 char<i>（节点名是场景根名，通常不含角色 id）。
+        if (characters.Count == 0 && children.Count > 0 && _readNative is not null)
+        {
+            foreach (ulong child in children)
+            {
+                string label = NativeCharacterLabel(NativePositions.ReadNodeName(child, _readNative), index);
+                bool isSelected = selectedNative != 0 && child == selectedNative;
+                if (isSelected)
+                    selected = label;
+                characters.Add(new MenuCharacterInfo
+                {
+                    Index = index++,
+                    Id = label,
+                    Locked = false,
+                    Selected = isSelected,
+                    Random = false,
+                    Screen = TryNativeCenterOfNative(child),
+                });
+            }
         }
 
         bool unreadable = characters.Count == 0 && children.Count > 0;
@@ -251,14 +276,41 @@ public sealed partial class ClrmdStateReader
     }
 
     /// <summary>
+    /// 原生兜底时的角色标签：节点名是 Godot 场景根名（"CharacterSelectButton" 之类，重名会带尾号），
+    /// 不含角色 id 时就退化成 char&lt;index&gt;，保证 7 个选项不同名、index 稳定。
+    /// </summary>
+    private static string NativeCharacterLabel(string? nodeName, int index)
+    {
+        if (string.IsNullOrWhiteSpace(nodeName))
+            return $"char{index}";
+        string name = nodeName.Trim();
+        if (name.StartsWith('@'))
+            return $"char{index}";
+        int end = name.Length;
+        while (end > 0 && char.IsDigit(name[end - 1]))
+            end--;
+        string stem = end > 0 ? name[..end] : name;
+        if (stem.Contains("CharacterSelect", StringComparison.OrdinalIgnoreCase)
+            || stem.Contains("Button", StringComparison.OrdinalIgnoreCase))
+            return $"char{index}";
+        return name;
+    }
+
+    /// <summary>
     /// 角色选择屏按钮是运行时 Instantiate 到 _charButtonContainer 的，托管侧没有列表可达，
     /// 只能整堆枚举一次 NCharacterSelectButton 再按 NativePtr 与原生子节点对齐；按屏实例缓存。
     /// 精确类型名对不上时（命名空间变体）退回按后缀扫描。
     /// </summary>
     private Dictionary<ulong, ulong> CharButtonHandles(ulong screen)
     {
-        if (screen != 0 && _charButtonsScreen == screen && _charButtons.Count > 0)
-            return _charButtons;
+        if (screen != 0 && _charButtonsScreen == screen)
+        {
+            if (_charButtons.Count > 0)
+                return _charButtons;
+            // 空结果也短缓存：整堆扫描很贵，observe 每 2s 一次不能每次都扫两遍。
+            if ((DateTime.UtcNow - _charButtonsProbedUtc).TotalMilliseconds < 2000)
+                return _charButtons;
+        }
 
         ClrReadHelper h = _helper!;
         var map = new Dictionary<ulong, ulong>();
@@ -274,6 +326,7 @@ public sealed partial class ClrmdStateReader
 
         _charButtonsScreen = screen;
         _charButtons = map;
+        _charButtonsProbedUtc = DateTime.UtcNow;
         return map;
     }
 

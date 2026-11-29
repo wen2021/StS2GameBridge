@@ -342,8 +342,44 @@ public static class ObserveView
         MenuPayload? menu = run.Menu;
         if (menu is null)
             return Waiting(run, "character_select_loading", 250);
+
+        MenuButtonInfo? confirm = menu.Buttons.FirstOrDefault(b => b.Id == "confirm" && b.Visible);
+        MenuButtonInfo? back = menu.Buttons.FirstOrDefault(b => b.Id == "back" && b.Visible);
+
+        static List<ObserveOption> AlsoOptions(MenuPayload menu, MenuButtonInfo? confirm, MenuButtonInfo? back)
+        {
+            var also = new List<ObserveOption>();
+            if (confirm?.Screen is not null)
+                also.Add(new ObserveOption
+                {
+                    Id = "char:confirm",
+                    Kind = "confirm",
+                    Label = "embark",
+                    Enabled = menu.CanConfirm,
+                });
+            if (back?.Screen is not null)
+                also.Add(new ObserveOption { Id = "char:back", Kind = "back", Label = "back" });
+            return also;
+        }
+
         if (menu.Characters.Count == 0)
         {
+            // 角色列表读不到但确认键可点：至少给出 char:confirm（当前已选角色可开局），
+            // 别让整屏不可交互；两者都没有才按"加载中/读不到"等待。
+            if (menu.CanConfirm && confirm?.Screen is not null)
+            {
+                return new ObserveSnapshot
+                {
+                    Ok = true,
+                    Phase = "character_select",
+                    Also = AlsoOptions(menu, confirm, back),
+                    Menu = MenuInfo(menu),
+                    Player = Me(run),
+                    Run = run.Run,
+                    Screen = run.Screen,
+                };
+            }
+
             // 容器里已有按钮却解析不出角色 = 读不到（不是加载中）：换一个明确原因，
             // 调用方才能止损/上报，而不是无限静默等待。
             return menu.CharactersUnreadable
@@ -370,25 +406,12 @@ public static class ObserveView
             });
         }
 
-        var also = new List<ObserveOption>();
-        MenuButtonInfo? confirm = menu.Buttons.FirstOrDefault(b => b.Id == "confirm" && b.Visible);
-        if (confirm?.Screen is not null)
-            also.Add(new ObserveOption
-            {
-                Id = "char:confirm",
-                Kind = "confirm",
-                Label = "embark",
-                Enabled = menu.CanConfirm,
-            });
-        if (menu.Buttons.Any(b => b.Id == "back" && b.Visible && b.Screen is not null))
-            also.Add(new ObserveOption { Id = "char:back", Kind = "back", Label = "back" });
-
         return new ObserveSnapshot
         {
             Ok = true,
             Phase = "character_select",
             Options = options,
-            Also = also,
+            Also = AlsoOptions(menu, confirm, back),
             Menu = MenuInfo(menu),
             Player = Me(run),
             Run = run.Run,
