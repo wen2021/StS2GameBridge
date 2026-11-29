@@ -179,6 +179,9 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
     四怪/螃蟹 boss 曾因 `%CenterPos`/`%Hitbox` 层级深于直接子节点而解不出坐标；排查用 `GET /api/diagnose`，
     看 `screenSource` / `positionError` 与各候选锚点坐标。快速模式商店走 `_blitzEntries` + `%BlitzSlots`，
     别只读四个标准分类容器。
+16. **全局坐标要取 NCreature 自身缓存的 `global_transform`（`0x3e8`），不要只用 parent 链累加**：
+    多怪时游戏会整体缩放相机/敌人容器（pivot 在屏幕中心），链累加忽略 pivot 会统一偏左上（实测 ~150/90 虚拟像素）。
+    NCreature 自身的缓存是渲染真值；只有"定位后才挂树"的子节点缓存会滞后。
 
 ## 10. 文档索引
 

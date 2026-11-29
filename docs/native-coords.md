@@ -19,8 +19,10 @@
   托管字段 + `TryComposeTo` 组合不依赖层级与名字。`TryGetCenter` 仍保留为最后兜底。
 - **`%Bounds` 不能当点击锚点**：它是布局包围盒（`NCombatRoom` 按 `Bounds.Size` 排敌人），中心与身体中心实测可差
   100+ px（四怪战斗实测点击偏左上 ~100/65 客户区像素）。只在 `diagnose` 里作候选旁证。
-- 全局位置**不取 Godot 缓存的 `global_transform`**（对子节点会滞后），而是**沿原生 parent 链累加**；
-  `TryComposeTo` 支持 Control / Node2D 混合链（Visuals、body 是 Node2D，其余是 Control）。
+- **NCreature→屏幕的变换取 NCreature 自身缓存的 `global_transform`（`0x3e8`）**：这是渲染真正用的值，
+  含祖先 Control 的 pivot/缩放（多怪时相机/容器整体缩放，pivot 不在原点会让 parent 链累加整体偏左上，
+  实测 4 怪战斗偏 ~150/90 虚拟像素）。缓存读不到才退回 parent 链累加（历史算法，不处理 pivot）。
+  子节点自身的缓存仍不可用（定位后会滞后，§3），所以「NCreature 缓存 + 子树局部链」组合。
 - 诊断：`GET /api/diagnose` 或 CLI `diagnose` 输出每个敌人的 node/native、visuals/bounds/centerpos 指针、
   锚点来源与失败原因（`creature_node_missing` / `position_outside_client` / `no_anchor` …）。
 - 虚拟→客户区换算：`client = (vx*1361/1920, vy*764/1080)`。身体中心 → 客户区 **(1020.8, 472.5)**，十字落在蜥蜴躯干上；意图点 → (1020.8,404.6)，落在意图图标上。**验证通过。**
@@ -151,7 +153,7 @@ else {
 | Hitbox parent ≠ ncreaturePtr、尺寸≤0 或 >4000 | `null`（兜底校验） |
 | 结果超出 [-500,2500]×[-500,1600] | `null` |
 | parent 链到根 Window（非 Control） | 以 scale/pos sanity  gate 停下，保留已累加值 |
-| 子节点缓存 global_transform 脏 | 不采用，走 parent 链 |
+| 子节点缓存 global_transform 脏 | 子节点不采用；**NCreature 自身的缓存是渲染真值**（锚点就靠它），读不到才走 parent 链 |
 | 相机缩放≠1 | parent 链并入 SceneContainer.Scale，设计坐标仍正确 |
 | Shrink(_tempScale≠1) | CenterPos 路径读 Visuals 缩放应能跟随；Hitbox 兜底可能偏差。**未实测**（不能发输入施加 Shrink） |
 | 敌人移动/tween 中 | parent 链用最新局部 rect 可跟随；单次外部快照仍可能撕裂 |

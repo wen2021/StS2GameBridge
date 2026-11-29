@@ -270,15 +270,22 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
                               + $"centerpos=0x{center:x}/0x{centerNative:x} body=0x{bodyNative:x}");
 
                 // 各候选锚点分别给出客户区坐标：bounds 只作旁证，点击用 centerpos→hitbox→origin。
-                if (_readNative is not null && nodeRef.Native != 0
-                    && NativePositions.TryGlobalTransform(nodeRef.Native, _readNative,
-                        out float gx, out float gy, out float gsx, out float gsy))
+                // frame 优先取 CanvasItem 缓存 global_transform（渲染真值），同时打印 parent 链结果供对比。
+                if (_readNative is not null && nodeRef.Native != 0 && ReadCreatureFrame(nodeRef.Native) is { } frame)
                 {
+                    string chainText = NativePositions.TryGlobalTransform(nodeRef.Native, _readNative,
+                        out float chainX, out float chainY, out _, out _)
+                        ? $"{Math.Round(chainX)},{Math.Round(chainY)}"
+                        : "-";
+                    sb.AppendLine($"  frame={(frame.Cached ? "cached" : "chain")} "
+                                  + $"global={Math.Round(frame.Ox)},{Math.Round(frame.Oy)} chain={chainText} "
+                                  + $"basis={frame.Xx:0.###},{frame.Xy:0.###},{frame.Yx:0.###},{frame.Yy:0.###}");
+
                     var parts = new List<string>();
                     foreach (string candidate in new[] { "centerpos", "hitbox", "bounds", "origin" })
                     {
                         (ScreenPoint? candidatePoint, bool resolved) = ReadAnchorPoint(nodeRef, candidate, visuals,
-                            visualsNative, bodyNative, gx, gy, gsx, gsy);
+                            visualsNative, bodyNative, frame);
                         parts.Add($"{candidate}={(candidatePoint is { } q ? $"{q.X},{q.Y}" : resolved ? "outside" : "unresolved")}");
                     }
                     sb.AppendLine("  candidates: " + string.Join("  ", parts));
@@ -860,6 +867,32 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
     /// <summary>点击锚点候选（按优先级）。</summary>
     private static readonly string[] ClickAnchorSources = { "centerpos", "hitbox", "origin" };
 
+    /// <summary>NCreature 局部坐标 → 屏幕虚拟坐标的仿射变换（Cached=来自 CanvasItem global_transform）。</summary>
+    private readonly record struct CreatureFrame(float Xx, float Xy, float Yx, float Yy, float Ox, float Oy,
+        bool Cached)
+    {
+        public (float X, float Y) Apply(float x, float y)
+            => (Ox + Xx * x + Yx * y, Oy + Xy * x + Yy * y);
+    }
+
+    /// <summary>
+    /// NCreature → 屏幕的变换。优先读 CanvasItem 缓存 global_transform：这是渲染真正用的值，
+    /// 含祖先 Control 的 pivot/缩放与相机缩放/偏移（多怪时 `_enemyContainer` 会整体缩放，忽略 pivot 会偏上百像素）。
+    /// 缓存读不到才退回 parent 链累加（历史算法，不处理 pivot）。
+    /// </summary>
+    private CreatureFrame? ReadCreatureFrame(ulong native)
+    {
+        if (_readNative is null)
+            return null;
+        if (NativePositions.TryReadCachedGlobal(native, _readNative,
+                out float xx, out float xy, out float yx, out float yy, out float ox, out float oy))
+            return new CreatureFrame(xx, xy, yx, yy, ox, oy, true);
+        if (NativePositions.TryGlobalTransform(native, _readNative,
+                out float gx, out float gy, out float sx, out float sy))
+            return new CreatureFrame(sx, 0f, 0f, sy, gx, gy, false);
+        return null;
+    }
+
     /// <summary>
     /// 敌人锚点（虚拟 1920×1080）。优先用托管字段，不依赖 child[0]/节点名：
     ///   &lt;VfxSpawnPosition&gt;（%CenterPos，身体/VFX 中心）→ 子树 Hitbox 中心 → NCreature 原点。
@@ -873,8 +906,7 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
             return (null, null, "native_reader_missing");
         if (nodeRef.Native == 0)
             return (null, null, "creature_node_native_missing");
-        if (!NativePositions.TryGlobalTransform(nodeRef.Native, _readNative,
-                out float gx, out float gy, out float gsx, out float gsy))
+        if (ReadCreatureFrame(nodeRef.Native) is not { } frame)
             return (null, null, "creature_global_unreadable");
 
         ReadCreatureVisuals(nodeRef.Managed, out ulong visualsManaged, out ulong visuals, out ulong body);
@@ -883,7 +915,7 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
         foreach (string source in ClickAnchorSources)
         {
             (ScreenPoint? point, bool resolved) = ReadAnchorPoint(nodeRef, source, visualsManaged, visuals, body,
-                gx, gy, gsx, gsy);
+                frame);
             if (point is not null)
                 return (point, source, null);
             // 锚点算得出坐标但落在客户区外：整只怪在屏幕外，换来源也没用。
@@ -917,7 +949,7 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
     /// source: centerpos | hitbox | bounds | origin。
     /// </summary>
     private (ScreenPoint? Point, bool Resolved) ReadAnchorPoint(CreatureNodeRef nodeRef, string source,
-        ulong visualsManaged, ulong visuals, ulong body, float gx, float gy, float gsx, float gsy)
+        ulong visualsManaged, ulong visuals, ulong body, CreatureFrame frame)
     {
         ClrReadHelper h = _helper!;
         switch (source)
@@ -932,7 +964,8 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
                     || !NativePositions.TryComposeTo(node, nodeRef.Native, visuals, body, nodeIs2D: true,
                         _readNative!, out float vx, out float vy, out _, out _))
                     return (null, false);
-                return (ToClientVirtual(gx + gsx * vx, gy + gsy * vy, out bool inside), inside);
+                (float px, float py) = frame.Apply(vx, vy);
+                return (ToClientVirtual(px, py, out bool inside), inside);
             }
             case "hitbox":
             case "bounds":
@@ -956,13 +989,13 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
                         out _, out _, out float w, out float hh)
                     || w <= 0 || hh <= 0 || w > 4000 || hh > 4000)
                     return (null, false);
-                return (ToClientVirtual(
-                    gx + gsx * (lx + lsx * w * 0.5f),
-                    gy + gsy * (ly + lsy * hh * 0.5f), out bool inside), inside);
+                (float px, float py) = frame.Apply(lx + lsx * w * 0.5f, ly + lsy * hh * 0.5f);
+                return (ToClientVirtual(px, py, out bool inside), inside);
             }
             default: // origin
             {
-                return (ToClientVirtual(gx, gy, out bool inside), inside);
+                (float px, float py) = frame.Apply(0f, 0f);
+                return (ToClientVirtual(px, py, out bool inside), inside);
             }
         }
     }

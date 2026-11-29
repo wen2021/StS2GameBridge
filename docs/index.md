@@ -117,7 +117,10 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
   新增 `GET /api/diagnose`。Blitz 商店读 `_blitzEntries` + `%BlitzSlots`，暴露 `isBlitz/choicesRemaining`。
 - 实战反馈第 6 条（`847628a` 回归，实机点击偏移 ~100/65px）：**`%Bounds` 是布局包围盒，中心≠身体中心，
   不能当点击锚点**；锚点优先级改为 `%CenterPos` → 子树 Hitbox → NCreature 原点，bounds 只进 `diagnose` 候选。
-  **需实机复验四怪、Kaiser Crab、Blitz 商店**。
+- 第 6 条复验（`6f46d3a` 实机，仍偏 ~110/60）：根因是 **NCreature→屏幕的变换用了 parent 链累加，忽略
+  Control pivot**——多怪时相机/敌人容器整体缩放（pivot 在屏幕中心），链累加统一偏左上（实测 ~150/90 虚拟像素）。
+  改为优先读 NCreature 自身缓存的 `global_transform`（`0x3e8`，渲染真值，含 pivot），链累加只兜底；
+  `diagnose` 打印 `frame=cached|chain`、global/chain 对比与各候选。**需实机复验四怪、Kaiser Crab、Blitz 商店**。
 - 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
 - Git：HEAD = `6f46d3a`（敌人点击锚点改回 `%CenterPos` 优先，`%Bounds` 只作诊断）。
 

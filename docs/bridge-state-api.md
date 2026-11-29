@@ -95,11 +95,13 @@
 - `intent.value` / `intent.hits` 为 **null 表示未知**（伤害/次数来自动态委托闭包，读不到时不再给 0/1）。
 - `screen` 坐标来源优先级（2026-11-29 修正）：`NCreature.<Visuals>` → `<VfxSpawnPosition>`（%CenterPos，身体中心）
   → 子树 Hitbox 中心 → NCreature 原点；老算法 `TryGetCenter` 仅作最后兜底。
+  NCreature→屏幕的变换优先用 NCreature 自身缓存的 `global_transform`（渲染真值，含容器 pivot/相机缩放；
+  4 怪战斗的 parent 链累加会整体偏左上 ~150/90 虚拟像素），读不到才退回链累加。
   **`%Bounds` 不参与点击**：它是布局包围盒（NCombatRoom 按 Size 排敌人），中心与身体中心可差上百像素，
   只在 `diagnose` 里作为候选输出。
   来源写进 `screenSource`；解不出时 `screen=null` + `positionError`，禁止瞎猜坐标。
   排查用 `GET /api/diagnose`（或 CLI `diagnose`）：输出每个敌人的 node/native、visuals/bounds/centerpos 指针、
-  各候选锚点坐标（centerpos/hitbox/bounds/origin）与失败原因。
+  `frame=cached|chain` 与 global/chain 对比、各候选锚点坐标（centerpos/hitbox/bounds/origin）与失败原因。
 - 读取失败（附加断开、字段缺失）时 `ok:false` + `error`，不要返回半真半假的数据。
 - 一致性：快照内手牌数与容器计数不符时重读一次；仍不符则报错。
 

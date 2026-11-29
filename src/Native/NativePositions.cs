@@ -111,6 +111,34 @@ internal static class NativePositions
         return SanePoint(gx, gy) && SaneScale(sx, sy);
     }
 
+    /// <summary>
+    /// 读 CanvasItem 缓存的 global_transform（0x3e8）：把节点局部坐标映射到屏幕虚拟坐标。
+    /// 这是渲染真正使用的变换，含祖先 Control 的 pivot/缩放与相机缩放/偏移。
+    /// 只对**节点自身**可信：定位之后才挂树/重算的子节点缓存会滞后（docs/native-coords.md §3）。
+    /// </summary>
+    internal static bool TryReadCachedGlobal(ulong node, ReadNativeMemory read,
+        out float xx, out float xy, out float yx, out float yy, out float ox, out float oy)
+    {
+        xx = xy = yx = yy = ox = oy = 0;
+        if (node == 0 || read is null) return false;
+        byte[] b = new byte[24];
+        if (!read(node + OfCanvasGlobalXform, b)) return false;
+        xx = BitConverter.ToSingle(b, 0);
+        xy = BitConverter.ToSingle(b, 4);
+        yx = BitConverter.ToSingle(b, 8);
+        yy = BitConverter.ToSingle(b, 12);
+        ox = BitConverter.ToSingle(b, 16);
+        oy = BitConverter.ToSingle(b, 20);
+        // 方向基含翻转时可能为负，这里只挡 0/NaN/明显垃圾。
+        if (!float.IsFinite(xx) || !float.IsFinite(yy) || !float.IsFinite(ox) || !float.IsFinite(oy))
+            return false;
+        if (Math.Abs(xx) < 0.01f || Math.Abs(xx) > 100f || Math.Abs(yy) < 0.01f || Math.Abs(yy) > 100f)
+            return false;
+        if (!float.IsFinite(xy) || !float.IsFinite(yx) || Math.Abs(xy) > 1.5f || Math.Abs(yx) > 1.5f)
+            return false;
+        return SaneLocal(ox, oy);
+    }
+
     /// <summary>在 parent 的原生 children 中按节点名查找子节点；找不到返回 0。</summary>
     internal static ulong FindChildByName(ulong parent, string name, ReadNativeMemory read)
     {
