@@ -15,7 +15,6 @@ public sealed class DecisionActions
     private readonly SequencePlayer _sequence;
     private readonly MapActions? _maps;
     private readonly ScreenActions? _screens;
-    private readonly InputSender? _input;
 
     public DecisionActions(
         IRunStateReader run,
@@ -23,8 +22,7 @@ public sealed class DecisionActions
         RunActions rewards,
         SequencePlayer sequence,
         MapActions? maps = null,
-        ScreenActions? screens = null,
-        InputSender? input = null)
+        ScreenActions? screens = null)
     {
         _run = run;
         _state = state;
@@ -32,7 +30,6 @@ public sealed class DecisionActions
         _sequence = sequence;
         _maps = maps;
         _screens = screens;
-        _input = input;
     }
 
     /// <summary>执行一个语义动作；target 仅 play:* 用（enemy:&lt;uid&gt; / none / 省略=first）。</summary>
@@ -93,8 +90,6 @@ public sealed class DecisionActions
         BridgeLog.Write($"[act] id={id} => ok={outcome.Ok} status={outcome.Status} "
                         + $"screen={outcome.ScreenBefore}->{outcome.ScreenAfter} clickedAt={outcome.ClickedAt} reason={outcome.Reason}");
 
-        // 把结果回报给输入层：连续未验证会按操作类别回退到 SendInput（见 InputSender.ReportOutcome）。
-        _input?.ReportOutcome(outcome.InputSent, outcome.Ok);
         return outcome;
     }
 

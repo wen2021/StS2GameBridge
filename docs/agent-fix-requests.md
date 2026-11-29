@@ -1,8 +1,9 @@
 # Agent 实战反馈的桥修改要求
 
 - 来源：AIPlayStS2（agent）多人实战日志与截图，2026-11-28
-- 对照桥版本：`999864b`
+- 对照桥版本：`999864b`；第 4 条按 `96e8383` 源码重建后实测
 - 说明：agent 侧已对以下问题做了容错（静默等待、超时止损），但根因在桥，需要桥侧修复才能真正解决。
+- 处理状态：第 1–3 条已实现（`96e8383`）；第 4 条处理为**移除后台通道、输入回到 `SendInput` 单通道**（2026-11-29）。
 
 ---
 
@@ -103,6 +104,60 @@ boss 节点（`NBossMapPoint` 一类特殊节点）自身尺寸为 0×0，与已
 
 - 多人宝箱：本地选完后 `observe.interactive=false` 且 reason 为 `waiting_other_players`；队友选完后恢复 `interactive=true`。
 - 多人地图：投票后 `interactive=false`；全员就绪、开始移动时恢复为 `map_traveling`。
+
+---
+
+## 4. 默认 PostMessage 通道下键盘选牌全部失效（P0，战斗不可用）
+
+- 发现版本：按 `96e8383` 源码重建的 `bin/Debug/net10.0-windows/GameBridge.exe`（2026-11-29 实机）
+
+### 现象
+
+- 单人局战斗内，所有 `play:<uid>` 都返回：
+  ```
+  {"ok":false,"status":"failed","reason":"verify failed: card still in hand, energy unchanged, target hp unchanged"}
+  ```
+- 与模型决策无关：直接调接口打一张**不需要目标**的牌也一样失败：
+  ```
+  POST /api/act {"id":"play:2399922418920"}   # DEFEND_REGENT，target=self
+  → failed / card still in hand
+  ```
+- 日志可见「键盘走 post、点击已降级到 sendinput」的混合状态：
+  ```
+  [input] post Key key 2 vk=0x32 hold=35ms
+  [input] post Button click left down at 1021,475
+  [seq] status=failed card=STRIKE_REGENT energy=3->3 reason=verify failed: card still in hand ...
+  [input] 后台通道对 Button 连续 2 次未验证，该类操作回退到 SendInput（会抢前台并移动光标）
+  [input] sendinput Button click left down at 1021,475
+  [seq] status=failed ...  # 卡没被选中，点敌人自然无效
+  ```
+- `/api/status` 同时刻为：
+  ```
+  inputMode=auto, inputChannel=sendinput, inputFallbacks=1, inputForcedOps=["Button"], foreground=false
+  ```
+- 对照：22:20 之前（`a3448ca` 之前）的构建全部走 `SendInput`（日志带 `screen=...`），`play:` 正常。
+
+### 根因分析
+
+- `FallbackPolicy` 按「操作类」累计未验证次数，而一次 `play` 的实际顺序是 `Key`（选牌）→ `Button`（点目标）。
+  验证失败只记到了 `Button` 上，`Key` 永远停留在 `PostMessage`。
+- 这游戏（Godot）在窗口非前台时收不到投递的 `WM_KEYDOWN`（`foreground=false` 时复现），
+  于是卡永远选不中；`Button` 即使降级到 `SendInput`，选不中牌时点击敌人也不会有任何状态变化。
+- README/文档里"游戏真在后台时 post 是否仍生效未验证"这一条，实测结论是**键盘不生效**。
+
+### 修改要求
+
+1. **按 act 而不是按操作类降级**：一次 `act` 验证失败时，把它用到的所有通道类（含 `Key`）都记一次未验证；
+   同一 act 连续 2 次未验证后，整条 act（按键 + 点击）改用 `SendInput` 重放。
+2. 或退一步：`Key` 类也纳入 `FallbackPolicy` 计数，连续 2 次未验证即降级。
+3. `SendInput` 重放前要 `EnsureForeground` 成功才发（现有逻辑保留），并允许 `--input sendinput` 直接规避。
+4. 建议 `/api/status` 或 act 日志里输出"本次 act 各步骤实际走的通道"，便于一眼定位这类混合通道问题。
+
+### 验收
+
+- 游戏在后台、`--input auto` 下：连续 2 次 `play:` 失败后，第 3 次能成功出牌（整条 act 降级到 `SendInput`）。
+- `--input sendinput` 下 `play:` 稳定成功（回归旧行为）。
+- 游戏在前台时，`post` 通道若确实可用，不受影响、不误降级。
 
 ---
 

@@ -12,7 +12,7 @@
 ## 1. 这是什么（以及边界）
 
 GameBridge 是《Slay the Spire 2》的**外置进程桥**：读取游戏进程内存（ClrMD 读托管模型 + 原生节点坐标），
-把"当前该做什么"翻译成语义 id，把"做什么"翻译成 Win32 输入（默认 `PostMessage` 后台消息，不抢前台；必要时按类回退 `SendInput`），并在点击后重读验证。
+把"当前该做什么"翻译成语义 id，把"做什么"翻译成 Win32 输入（`SendInput`，要求游戏在前台；切不到前台就拒绝），并在点击后重读验证。
 
 - **零视觉依赖**：不截图、不 OCR、不过视觉模型。语义全部来自游戏对象字段，坐标来自原生 `Control` 矩形或布局公式。
 - **两层 API**：`/api/observe`（决策层：phase + 语义 option id，无坐标）/ `/api/act`（执行层：校验→定位→点击→验证）。
@@ -26,7 +26,7 @@ $env:DOTNET_CLI_HOME='D:\makemod\sthes2\.dotnet_home'
 $env:NUGET_PACKAGES='D:\makemod\sthes2\.nuget\packages'
 dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
 
-# 单测（当前 267 断言）
+# 单测（当前 249 断言）
 dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
 
 # 一次性 CLI（stdout 只有 JSON）
@@ -34,7 +34,6 @@ dotnet exec 'D:\makemod\sthes2\tools\GameBridge\bin\Release\net10.0-windows\Game
 dotnet exec ...GameBridge.dll observe
 dotnet exec ...GameBridge.dll act card_select:3
 dotnet exec ...GameBridge.dll act potion:use:0 0      # 第二个参数 = 敌人槽位
-dotnet exec ...GameBridge.dll inputprobe --input post  # 后台通道自检（不抢前台、不动光标）
 
 # HTTP 服务（默认 5587）
 dotnet exec ...GameBridge.dll serve
@@ -64,9 +63,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 读取层   src/Reading/ClrmdStateReader.*.cs ReadRun/ReadMap/ReadCombat + 各屏 payload
          src/Reading/ClrReadHelper.cs      字段读取（含 HashSet / 内联 struct）
          src/Native/NativeUi.cs + NativePositions.cs  Godot 原生节点 rect / global transform / 子节点
-输入层   src/Native/InputSender.cs        输入门面：选通道（post/sendinput/auto）、日志、按类登记未验证
-         src/Native/InputChannel.cs        PostMessage 与 SendInput 两条通道 + FallbackPolicy（连续 2 次未验证才回退）
-         src/Native/InputProbeRunner.cs    `inputprobe`：清焦点 → 悬停 holder → 回读 FocusedHolder + 采样光标/前台
+输入层   src/Native/InputSender.cs        输入门面：SendInput + EnsureForeground 安全阀 + 日志
 服务层   src/Server/BridgeServer.cs + BridgeLog.cs  HTTP 端点 + 全链路日志
 契约     src/Contracts/RunSnapshot.cs + ScreenPayloads.cs + ActionOutcome.cs
 ```
@@ -90,7 +87,6 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 | `src/Reading/ClrmdStateReader.Screens.cs` | 商店/休息/宝箱/事件/选卡/药水槽/遗物/终局 payload |
 | `src/Reading/ClrmdStateReader.Map.cs` | 地图图结构（`_mapPointDictionary` + 原生矩形/可见点击点 + 多人投票汇总） |
 | `src/Reading/ClrmdStateReader.Loc.cs` | 活体语言码（`LocManager.Language`）+ 卡牌实例 `_dynamicVars` 变量 |
-| `src/Reading/ClrmdStateReader.Probe.cs` | `inputprobe` 读取：手牌 holder 列表 + 每项可点坐标 + `FocusedHolder` 原生指针 |
 | `src/Loc/PckArchive.cs` | Godot 4 PCK v3 只读目录解析（`abs = file_base + offset`，无视 flags） |
 | `src/Loc/LocStore.cs` | 语言表懒加载 + 进程内缓存 + 当前语言→eng 回退 + 卡牌文本组装 |
 | `src/Loc/LocFormat.cs` | SmartFormat 子集（`diff`/`show`/`energyIcons`/`starIcons`）+ BBCode 剥除 |
@@ -98,17 +94,13 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 | `src/Loc/LocTextService.cs` | `/api/text` 与 CLI `text`：按 loc key 跨表查（cards/relics/potions/powers/events） |
 | `src/Reading/ClrReadHelper.cs` | ClrMD 读取原语（`ReadAddr/ReadInt/ReadBool/ReadListAddrs/ReadHashSetRefValues/ReadStructInt`） |
 | `src/Native/NativeUi.cs` / `NativePositions.cs` | 原生节点 rect、global transform、children、`ToClient` 换算、`TryVisibleClickPoint`（按虚拟屏裁剪） |
-| `src/Native/InputChannel.cs` | `PostMessageChannel`（客户区坐标一律 `PostMessage`，不碰前台/光标）与 `SendInputChannel`（`EnsureForeground`）+ `MessageParams` 打包 + `FallbackPolicy` |
-| `src/Native/InputSender.cs` | 输入门面：`PressKey/HoldKey/MoveMouse/Click/Hover/Wheel` 签名不变；`Mode`(Auto/Post/SendInput)、`ReportOutcome(inputSent, verified)` |
-| `src/Native/InputProbeRunner.cs` | 后台通道自检：`Run(window, input, reader, index, waitMs)` → `verdict=works|ignored|wrong_target|no_holders|error` |
-| `src/Contracts/InputProbe.cs` | 自检结果契约（`ProbeHolder` / `HandFocusProbe` / `InputProbeResult`） |
+| `src/Native/InputSender.cs` | 输入门面：`PressKey/HoldKey/MoveMouse/Click/Hover/Wheel`；发送前 `EnsureForeground`，切不到前台抛 `InputRejectedException`（`Wheel` 向下=负 `mouseData`） |
 | `src/Actions/ObserveView.cs` | 快照 → 决策视图（phase 表、options/also、waiting 优先级） |
 | `src/Actions/DecisionActions.cs` | 语义 id 路由 + 解析（`card_select:` / `potion:` / `relic:` / `game_over:` …） |
 | `src/Actions/ScreenActions.cs` | 各屏动作实现（五重校验 + 轮询验证 + 指纹） |
 | `src/Actions/GameActions.cs` / `SequencePlayer.cs` | 战斗动作与批量序列（回合纪律在这里） |
-| `src/Native/InputSender.cs` | 输入门面与消息打包（`Wheel` 向下=负 `mouseData`） |
 | `src/Contracts/RunSnapshot.cs` / `ScreenPayloads.cs` / `ActionOutcome.cs` | 输出契约（改字段要同步文档） |
-| `../SeqTest/Program.cs` | 假读器 + HTTP 断言（267 条） |
+| `../SeqTest/Program.cs` | 假读器 + HTTP 断言（249 条） |
 
 ## 5. 核心约定
 
@@ -151,7 +143,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 ## 8. 测试
 
 - `SeqTest` 启动假 `BridgeServer` + `FakeRunReader`，通过真实 HTTP 路径断言；
-  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 267）。
+  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 249）。
 - 单测不碰游戏，不验证真实坐标/UI；**UI 相关必须活体验证**。
 - 活体验证建议顺序：`observe` 看 phase → `act` → `run` 读状态 → 日志看 `[input]` 点击坐标。
 
@@ -167,9 +159,8 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 6. **休息屏可点性**：`NRestSiteButton._isUnclickable`，需堆枚举（几百 ms），不要放进高频轮询。
 7. **药水瞄准判定**：`NPotionHolder._potionTargeting` 不可靠；用"popup 关闭"或 `NTargetManager._targetMode != 0`。
 8. **`ToClient` 会返回 null**：虚拟坐标 ≈ 超出 [-200,1300] 时；网格滚动需要 `visible/direction` 而不是直接判 null。
-9. **前台要求只对 `SendInput` 生效**：默认 `PostMessage` 通道不碰前台/光标；`auto` 档某类操作连续 2 次
-   "发了但未验证"才降级该类到 `SendInput`，此时 `EnsureForeground` 失败会拒绝输入，不会盲点。
-   验证通道本身用 `inputprobe --input post`（看 `verdict` / `cursorMoved` / `foregroundStolen`）。
+9. **输入只有 `SendInput`，必须前台**：每次发送前 `EnsureForeground`，窗口找不到/切不到前台就抛
+   `InputRejectedException`（`game_process_missing` / `window_focus_failed`），动作层原样上报，不会盲点。
 10. **改结构体契约要同步**：`RunSnapshot`/`ScreenPayloads` 是 JSON 契约，改字段名会破坏调用方与文档。
 11. **手牌 holder 的几何中心在虚拟屏外**（中心 y≈1130 > 1080）：点击点必须用 `TryHandHolderCenter`
     （"矩形 ∩ 虚拟屏"交集中心），直接用 `TryControlCenter` 会点到窗口外。
@@ -177,6 +168,8 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
     因为可滚动容器里的子节点局部坐标可以很大（地图 boss 点 `y=-1980`）；最终全局点才用 `SanePoint` 挡。
     地图点击一律走 `ClrmdStateReader.TryMapPointCenter`（可见中心 → 节点原点兜底），别直接用 `TryNativeCenter`：
     否则 boss 点会被判无效，退化到 `%SpriteContainer`（Node2D）子树后全局塌成 (0,0)，点成窗口左上角。
+13. **后台键盘不可用**：`PostMessage` 投递的 `WM_KEYDOWN` 在 Godot 窗口非前台时会被忽略（2026-11-29 实机），
+    所以后台通道与回退策略已整体移除；别再加回去，`--input` 参数也已不存在。
 
 ## 10. 文档索引
 

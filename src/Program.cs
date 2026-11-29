@@ -19,27 +19,6 @@ var bodyJson = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
 string command = args.Length > 0 ? args[0].ToLowerInvariant() : "serve";
 int argIndex = 1;
 
-// 全局 --input：任何命令前都生效（默认 auto）。抽掉参数后再交给各命令解析，避免被当位置参数。
-{
-    var kept = new List<string>(args.Length);
-    for (int i = 0; i < args.Length; i++)
-    {
-        if (args[i] == "--input" && i + 1 < args.Length)
-        {
-            input.Mode = ParseInputMode(args[++i]);
-            continue;
-        }
-
-        kept.Add(args[i]);
-    }
-
-    if (kept.Count != args.Length)
-    {
-        args = kept.ToArray();
-        command = args.Length > 0 ? args[0].ToLowerInvariant() : "serve";
-    }
-}
-
 // CLI 模式下 stdout 只留结果 JSON（日志全落文件）；serve 模式保留控制台回显。
 BridgeLog.EchoToConsole = command == "serve";
 BridgeLog.Write($"[cli] {string.Join(' ', args)}");
@@ -89,39 +68,6 @@ switch (command)
         };
         exit.Wait();
         return 0;
-    }
-
-    case "inputprobe":
-    {
-        int? index = null;
-        int wait = 250;
-        while (argIndex < args.Length)
-        {
-            switch (args[argIndex])
-            {
-                case "--index":
-                    if (argIndex + 1 < args.Length && int.TryParse(args[argIndex + 1], out int parsed))
-                    {
-                        index = parsed;
-                        argIndex++;
-                    }
-                    break;
-                case "--wait":
-                    if (argIndex + 1 < args.Length && int.TryParse(args[argIndex + 1], out int ms))
-                    {
-                        wait = ms;
-                        argIndex++;
-                    }
-                    break;
-            }
-            argIndex++;
-        }
-
-        window.Refresh();
-        using var reader = new ClrmdStateReader(window);
-        InputProbeResult probe = InputProbeRunner.Run(window, input, reader, index, wait);
-        Console.WriteLine(JsonSerializer.Serialize(probe, jsonOpts));
-        return probe.Ok ? 0 : 1;
     }
 
     case "status":
@@ -322,7 +268,7 @@ switch (command)
         var runActions = new RunActions(reader, input);
         var sequence = new SequencePlayer(reader, new GameActionsExecutor(actions, input, window));
         var decisions = new DecisionActions(reader, reader, runActions, sequence,
-            new MapActions(reader, input), new ScreenActions(reader, input), input);
+            new MapActions(reader, input), new ScreenActions(reader, input));
 
         var rest = args.Skip(argIndex).ToList();
         string? version = null;
@@ -539,8 +485,7 @@ switch (command)
     }
 
     default:
-        Console.Error.WriteLine("命令: serve | status | capture | key | hold | click | select | play | endturn | state | enemies | piles | run | mapinfo | observe | act | cardtext | text | pick-reward | skip-rewards | pick-card-reward | seq | inputprobe");
-        Console.Error.WriteLine("全局参数: --input auto|post|sendinput（默认 auto：先后台投递，某类连续未验证才回退）");
+        Console.Error.WriteLine("命令: serve | status | capture | key | hold | click | select | play | endturn | state | enemies | piles | run | mapinfo | observe | act | cardtext | text | pick-reward | skip-rewards | pick-card-reward | seq");
         return 2;
 }
 
@@ -550,14 +495,6 @@ switch (command)
 /// 定位 SlayTheSpire2.pck：显式参数 → 运行中游戏的 exe 同目录 → 本机默认 Steam 路径。
 /// 找不到返回 null（LocStore 会返回 Available=false，不编造文本）。
 /// </summary>
-static InputMode ParseInputMode(string? text) => (text ?? "").Trim().ToLowerInvariant() switch
-{
-    "" or "auto" => InputMode.Auto,
-    "post" or "postmessage" or "background" => InputMode.Post,
-    "sendinput" or "send" or "focus" => InputMode.SendInput,
-    _ => throw new ArgumentException($"未知 --input: {text}（可用: auto|post|sendinput）"),
-};
-
 static string? ResolvePckPath(string? explicitPath)
 {
     if (!string.IsNullOrWhiteSpace(explicitPath))

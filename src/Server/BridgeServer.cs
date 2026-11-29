@@ -69,8 +69,7 @@ public sealed class BridgeServer : IDisposable
             ? null
             : new DecisionActions(run, state, _runActions!, _sequence,
                 run is IMapReader mapReader ? new MapActions(mapReader, input) : null,
-                new ScreenActions(run, input),
-                input);
+                new ScreenActions(run, input));
         _listener = new TcpListener(IPAddress.Loopback, port);
         Port = port;
     }
@@ -294,10 +293,6 @@ public sealed class BridgeServer : IDisposable
                         },
                         foreground = _window.IsForeground(),
                         dryRun = _input.DryRun,
-                        inputMode = _input.Mode.ToString().ToLowerInvariant(),
-                        inputChannel = _input.ChannelName,
-                        inputFallbacks = _input.Fallbacks,
-                        inputForcedOps = _input.ForcedOps,
                     });
 
                 case "/api/capture":
