@@ -115,6 +115,8 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 - 定位层重构 + 快速模式商店（2026-11-29）：敌人锚点改为托管字段优先（`Bounds`→`%CenterPos`→子树 `Hitbox`→原点），
   多敌/螃蟹 boss 不再依赖 `child[0]`/直接子节点假设；敌人 payload 增 `screenSource/nodeMapped/positionError`，
   新增 `GET /api/diagnose`。Blitz 商店读 `_blitzEntries` + `%BlitzSlots`，暴露 `isBlitz/choicesRemaining`。
+- 实战反馈第 6 条（`847628a` 回归，实机点击偏移 ~100/65px）：**`%Bounds` 是布局包围盒，中心≠身体中心，
+  不能当点击锚点**；锚点优先级改为 `%CenterPos` → 子树 Hitbox → NCreature 原点，bounds 只进 `diagnose` 候选。
   **需实机复验四怪、Kaiser Crab、Blitz 商店**。
 - 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
 - Git：HEAD = `847628a`（敌人定位托管字段锚点 + `/api/diagnose`；Blitz 商店适配）。

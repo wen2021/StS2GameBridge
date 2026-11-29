@@ -3,7 +3,8 @@
 - 来源：AIPlayStS2（agent）多人实战日志与截图，2026-11-28
 - 对照桥版本：`999864b`；第 4 条按 `96e8383` 源码重建后实测
 - 说明：agent 侧已对以下问题做了容错（静默等待、超时止损），但根因在桥，需要桥侧修复才能真正解决。
-- 处理状态：第 1–3 条已实现（`96e8383`）；第 4 条处理为**移除后台通道、输入回到 `SendInput` 单通道**（2026-11-29）。
+- 处理状态：第 1–3 条已实现（`96e8383`，第 2 条复验后再修于 `40d98e9`）；第 4 条处理为**移除后台通道、输入回到 `SendInput` 单通道**（2026-11-29）；
+  第 5 条已实现（`c8e758c`）；第 6 条已修（`847628a` 引入，锚点优先级改回 `%CenterPos`→Hitbox→原点，`%Bounds` 只进诊断）。均需实机复验。
 
 ---
 
@@ -240,6 +241,60 @@ boss 节点（`NBossMapPoint` 一类特殊节点）自身尺寸为 0×0，与已
 - 休息处升级：选牌 → 预览 → `card_select:confirm` 一次成功，牌变为 `upgraded=true`，screen 回到 `rest`。
 - 预览态 `card_select:cancel` 能真正退回选卡屏（或明确 `enabled=false` + 原因）。
 - 其它使用 `NDeck*` 选卡屏的场景（事件/商店删牌等）不回归。
+
+---
+
+## 6. 敌人点击坐标偏移，导致出牌全部验证失败（`847628a` 引入）
+
+### 现象
+
+`c8e758c` 之后（`847628a` 敌人定位改为托管字段锚点）所有 `play:<uid>` 都返回：
+
+```
+verify failed: card still in hand, energy unchanged, target hp unchanged
+```
+
+桥日志（`POST /api/act` body `{"id":"play:...","target":"enemy:..."}`）：
+
+```
+[input] move client=680,305 screen=1185,354
+[input] key 1 vk=0x31 hold=35ms
+[input] click left x1 client=618,336 screen=1123,385
+[input] click right x1 client=680,305          ← 验证失败后的清理
+[seq] step=0 status=failed card=STRIKE_IRONCLAD energy=3->3
+```
+
+### 定位结论：点击坐标本身偏了
+
+同一战斗、同一敌人（`screenSource=bounds`）：
+
+| | client 坐标 |
+|---|---|
+| `/api/run` 给的第 1 个敌人 `screen` | **618, 336** |
+| 截图实测敌人体中心（1361×764 客户区） | **约 730, 400** |
+
+手工验证（游戏在前台）：
+
+1. `POST /api/input/key {"key":"1"}` → `/api/run` 的 `targeting=true`（键盘选牌正常，游戏收到了按键）
+2. `POST /api/input/click {"x":618,"y":336}` → `targeting` 变 false，手牌 5 张、敌人 29/29 不变（点空了，取消瞄准）
+3. `POST /api/input/click {"x":730,"y":400}` → 手牌 5→4、敌人 29→23（打击命中）、`targeting=false`（正常出牌）
+
+即：**键盘选牌、鼠标点击、验证逻辑都正常，唯一错的是 `/api/run`、`observe` 里敌人 `screen` 坐标，
+实际点击落点比敌人偏左约 100~110px、偏上约 60~70px**，点击落在空白处会取消瞄准；`observe` 仍把
+`targets` 标为可用，agent 会一直重试。
+
+### 建议排查方向
+
+- `847628a` 把敌人坐标改成托管字段锚点后，锚点取的是哪个矩形/字段？是否用了
+  `_bounds` 的左上角或父容器局部坐标，而不是 `Bounds.Center` 的屏幕坐标？
+- 4 个敌人偏移量近似一致（都约 +100/+65），更像统一锚点/容器偏移，而不是单个敌人的读取误差。
+- 出牌流程建议加一道兜底：`SelectCard` 后若 `targeting==false`，别继续点击，直接返回
+  `not_ready`（现在会点空、然后被验证为 failed，白白消耗一次机会）。
+
+### 验收
+
+- 同一战斗 `observe` 的 `targets[].screen` 与截图上敌人身体中心误差 ≤ 20px。
+- `play:<uid>` 对需要目标的牌一次成功（`status=played`，能量与敌人 HP 同步变化）。
 
 ---
 

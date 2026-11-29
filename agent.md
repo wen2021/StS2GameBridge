@@ -174,10 +174,11 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
     `_single|_multiPreview{Confirm,Cancel}Button`（没有 `_previewConfirmButton`），预览时 `%Close` 会被禁用且坐标跑到窗口外。
     一律走 `ClrmdStateReader.ReadPreviewButtons`（字段链 → 容器子节点 `Confirm`/`Cancel` → 主确认兜底），
     坐标出口统一做客户区范围校验；取消预览用 `previewCancelScreen`，不要点 `%Close`。
-15. **敌人坐标优先用托管字段，不要按节点名/child[0]猜**：`NCreature.<Visuals>` → `NCreatureVisuals.<Bounds>`
-    （`%Bounds`，游戏布局包围盒）→ `<VfxSpawnPosition>` → 子树 `Hitbox` → NCreature 原点。
+15. **敌人坐标优先用托管字段，不要按节点名/child[0]猜**：`NCreature.<Visuals>` → `<VfxSpawnPosition>`（`%CenterPos`）
+    → 子树 `Hitbox` → NCreature 原点。**`%Bounds` 只是布局包围盒，中心≠身体中心（实测偏 100+px），不能当点击锚点**。
     四怪/螃蟹 boss 曾因 `%CenterPos`/`%Hitbox` 层级深于直接子节点而解不出坐标；排查用 `GET /api/diagnose`，
-    看 `screenSource` / `positionError`。快速模式商店走 `_blitzEntries` + `%BlitzSlots`，别只读四个标准分类容器。
+    看 `screenSource` / `positionError` 与各候选锚点坐标。快速模式商店走 `_blitzEntries` + `%BlitzSlots`，
+    别只读四个标准分类容器。
 
 ## 10. 文档索引
 

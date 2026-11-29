@@ -13,10 +13,12 @@
 ## 0. TL;DR
 
 - **NCreature 是一个 0×0 的 Control 锚点（"脚底"），不是身体。** 其全局位置 ≈ (1440,740)（设计坐标）。
-- **身体锚点（2026-11-29 重构）托管字段优先**：`NCreature.<Visuals>` → `NCreatureVisuals.<Bounds>`（`%Bounds`，
-  游戏布局用的包围盒，每个生物场景必有）→ `<VfxSpawnPosition>`（`%CenterPos`，Marker2D）→ 子树 `Hitbox` → NCreature 原点。
+- **身体锚点（2026-11-29 修正）托管字段优先**：`NCreature.<Visuals>` → `<VfxSpawnPosition>`（`%CenterPos`，Marker2D，
+  身体/VFX 中心）→ 子树 `Hitbox` 中心 → NCreature 原点。
   四怪 / 螃蟹 boss（Crusher/Rocket 自定义场景）的旧失败来自"CenterPos/Hitbox 必须是直接子节点、Visuals=child[0]"假设；
-  Bounds 锚点不依赖层级与名字。`TryGetCenter` 仍保留为最后兜底。
+  托管字段 + `TryComposeTo` 组合不依赖层级与名字。`TryGetCenter` 仍保留为最后兜底。
+- **`%Bounds` 不能当点击锚点**：它是布局包围盒（`NCombatRoom` 按 `Bounds.Size` 排敌人），中心与身体中心实测可差
+  100+ px（四怪战斗实测点击偏左上 ~100/65 客户区像素）。只在 `diagnose` 里作候选旁证。
 - 全局位置**不取 Godot 缓存的 `global_transform`**（对子节点会滞后），而是**沿原生 parent 链累加**；
   `TryComposeTo` 支持 Control / Node2D 混合链（Visuals、body 是 Node2D，其余是 Control）。
 - 诊断：`GET /api/diagnose` 或 CLI `diagnose` 输出每个敌人的 node/native、visuals/bounds/centerpos 指针、
@@ -134,6 +136,9 @@ else {
 }
 ```
 返回设计坐标；任何一步失败返回 `null`。内部辅助（`TryGlobalTransform`/`FindChildByName`/`ReadNodeName`/`ReadPtr`/`ReadVec`/`ReadRect`）均 `internal`，探针已复用。
+
+桥内实际走 `ClrmdStateReader.ReadCreatureAnchor`（托管字段 `%CenterPos` → Hitbox → 原点，`TryComposeTo` 组合），
+`TryGetCenter` 只在整条新链路都失败时兜底。
 
 ---
 

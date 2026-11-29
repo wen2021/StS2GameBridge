@@ -264,8 +264,25 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
                 ulong boundsNative = bounds != 0 ? NativeUi.NativePtr(h, bounds) : 0;
                 ulong center = visuals != 0 ? h.ReadAddr(visuals, "<VfxSpawnPosition>k__BackingField") : 0;
                 ulong centerNative = center != 0 ? NativeUi.NativePtr(h, center) : 0;
+                ulong bodyManaged = visuals != 0 ? h.ReadAddr(visuals, "_body") : 0;
+                ulong bodyNative = bodyManaged != 0 ? NativeUi.NativePtr(h, bodyManaged) : 0;
                 sb.AppendLine($"  visuals=0x{visuals:x}/0x{visualsNative:x} bounds=0x{bounds:x}/0x{boundsNative:x} "
-                              + $"centerpos=0x{center:x}/0x{centerNative:x}");
+                              + $"centerpos=0x{center:x}/0x{centerNative:x} body=0x{bodyNative:x}");
+
+                // 各候选锚点分别给出客户区坐标：bounds 只作旁证，点击用 centerpos→hitbox→origin。
+                if (_readNative is not null && nodeRef.Native != 0
+                    && NativePositions.TryGlobalTransform(nodeRef.Native, _readNative,
+                        out float gx, out float gy, out float gsx, out float gsy))
+                {
+                    var parts = new List<string>();
+                    foreach (string candidate in new[] { "centerpos", "hitbox", "bounds", "origin" })
+                    {
+                        (ScreenPoint? candidatePoint, bool resolved) = ReadAnchorPoint(nodeRef, candidate, visuals,
+                            visualsNative, bodyNative, gx, gy, gsx, gsy);
+                        parts.Add($"{candidate}={(candidatePoint is { } q ? $"{q.X},{q.Y}" : resolved ? "outside" : "unresolved")}");
+                    }
+                    sb.AppendLine("  candidates: " + string.Join("  ", parts));
+                }
             }
         }
         GameWindow.Rect rect = _window.ClientRect;
@@ -840,11 +857,15 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
         return map;
     }
 
+    /// <summary>点击锚点候选（按优先级）。</summary>
+    private static readonly string[] ClickAnchorSources = { "centerpos", "hitbox", "origin" };
+
     /// <summary>
     /// 敌人锚点（虚拟 1920×1080）。优先用托管字段，不依赖 child[0]/节点名：
-    ///   NCreature.&lt;Visuals&gt; → NCreatureVisuals.&lt;Bounds&gt;（%Bounds，游戏布局包围盒）→
-    ///   &lt;VfxSpawnPosition&gt;（%CenterPos）→ 子树 Hitbox → NCreature 原点。
-    /// 返回 (客户区坐标, 来源, 失败原因)；来源 = bounds|centerpos|hitbox|origin。
+    ///   &lt;VfxSpawnPosition&gt;（%CenterPos，身体/VFX 中心）→ 子树 Hitbox 中心 → NCreature 原点。
+    /// %Bounds 是**布局包围盒**（NCombatRoom 按它的 Size 排敌人），中心与身体中心可差上百像素，
+    /// 不参与点击坐标，只在 DiagnoseNodes 里作为候选输出。
+    /// 返回 (客户区坐标, 来源, 失败原因)；来源 = centerpos|hitbox|origin。
     /// </summary>
     private (ScreenPoint? Screen, string? Source, string? Error) ReadCreatureAnchor(CreatureNodeRef nodeRef)
     {
@@ -852,79 +873,98 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
             return (null, null, "native_reader_missing");
         if (nodeRef.Native == 0)
             return (null, null, "creature_node_native_missing");
-        ClrReadHelper h = _helper;
-
         if (!NativePositions.TryGlobalTransform(nodeRef.Native, _readNative,
                 out float gx, out float gy, out float gsx, out float gsy))
             return (null, null, "creature_global_unreadable");
 
-        ulong visualsManaged = h.ReadAddr(nodeRef.Managed, "<Visuals>k__BackingField");
-        ulong visuals = visualsManaged != 0 ? NativeUi.NativePtr(h, visualsManaged) : 0;
-        ulong bodyManaged = visualsManaged != 0 ? h.ReadAddr(visualsManaged, "_body") : 0;
-        ulong body = bodyManaged != 0 ? NativeUi.NativePtr(h, bodyManaged) : 0;
+        ReadCreatureVisuals(nodeRef.Managed, out ulong visualsManaged, out ulong visuals, out ulong body);
 
-        // 1) Bounds：%Bounds 是所有生物场景都有的 Control（NCombatRoom 布局就用它的 Size）。
-        if (visualsManaged != 0)
+        bool outside = false;
+        foreach (string source in ClickAnchorSources)
         {
-            ulong boundsManaged = h.ReadAddr(visualsManaged, "<Bounds>k__BackingField");
-            ulong bounds = boundsManaged != 0 ? NativeUi.NativePtr(h, boundsManaged) : 0;
-            if (bounds != 0
-                && NativePositions.TryComposeTo(bounds, nodeRef.Native, visuals, body, nodeIs2D: false,
-                    _readNative, out float bx, out float by, out float bsx, out float bsy)
-                && NativePositions.ReadRect(bounds + NativePositions.OfControlRect, _readNative,
-                    out _, out _, out float bw, out float bh)
-                && bw > 0 && bh > 0 && bw <= 4000 && bh <= 4000)
-            {
-                ScreenPoint? point = ToClientVirtual(
-                    gx + gsx * (bx + bsx * bw * 0.5f),
-                    gy + gsy * (by + bsy * bh * 0.5f), out bool inside);
-                if (point is not null)
-                    return (point, "bounds", null);
-                if (!inside)
-                    return (null, "bounds", "position_outside_client");
-            }
-        }
-
-        // 2) %CenterPos（Marker2D）：层级可能比 Visuals 深，同样按已知 Node2D 跳组合。
-        if (visualsManaged != 0)
-        {
-            ulong vfxManaged = h.ReadAddr(visualsManaged, "<VfxSpawnPosition>k__BackingField");
-            ulong vfx = vfxManaged != 0 ? NativeUi.NativePtr(h, vfxManaged) : 0;
-            if (vfx != 0
-                && NativePositions.TryComposeTo(vfx, nodeRef.Native, visuals, body, nodeIs2D: true,
-                    _readNative, out float vx, out float vy, out _, out _))
-            {
-                ScreenPoint? point = ToClientVirtual(gx + gsx * vx, gy + gsy * vy, out bool inside);
-                if (point is not null)
-                    return (point, "centerpos", null);
-                if (!inside)
-                    return (null, "centerpos", "position_outside_client");
-            }
-        }
-
-        // 3) Hitbox：可能在 Visuals/body 子树里，BFS 找后代后按其所属层组合。
-        ulong hitbox = NativePositions.FindDescendantByName(nodeRef.Native, "Hitbox", _readNative, 4);
-        if (hitbox != 0
-            && NativePositions.TryComposeTo(hitbox, nodeRef.Native, visuals, body, nodeIs2D: false,
-                _readNative, out float hx, out float hy, out float hsx, out float hsy)
-            && NativePositions.ReadRect(hitbox + NativePositions.OfControlRect, _readNative,
-                out _, out _, out float hw, out float hh)
-            && hw > 0 && hh > 0 && hw <= 4000 && hh <= 4000)
-        {
-            ScreenPoint? point = ToClientVirtual(
-                gx + gsx * (hx + hsx * hw * 0.5f),
-                gy + gsy * (hy + hsy * hh * 0.5f), out bool inside);
+            (ScreenPoint? point, bool resolved) = ReadAnchorPoint(nodeRef, source, visualsManaged, visuals, body,
+                gx, gy, gsx, gsy);
             if (point is not null)
-                return (point, "hitbox", null);
-            if (!inside)
-                return (null, "hitbox", "position_outside_client");
+                return (point, source, null);
+            // 锚点算得出坐标但落在客户区外：整只怪在屏幕外，换来源也没用。
+            if (resolved)
+                outside = true;
         }
+        return outside ? (null, null, "position_outside_client") : (null, null, "no_anchor");
+    }
 
-        // 4) 最后兜底：NCreature 原点（脚底），至少保证有可点坐标。
-        ScreenPoint? origin = ToClientVirtual(gx, gy, out bool originInside);
-        return origin is not null
-            ? (origin, "origin", null)
-            : (null, "origin", originInside ? "no_anchor" : "position_outside_client");
+    /// <summary>NCreature.&lt;Visuals&gt; 及 NCreatureVisuals._body 的原生指针（混合链按 Node2D 组合）。</summary>
+    private void ReadCreatureVisuals(ulong nodeManaged, out ulong visualsManaged, out ulong visualsNative,
+        out ulong bodyNative)
+    {
+        visualsManaged = 0;
+        visualsNative = 0;
+        bodyNative = 0;
+        if (nodeManaged == 0 || _helper is null)
+            return;
+        ClrReadHelper h = _helper;
+        visualsManaged = h.ReadAddr(nodeManaged, "<Visuals>k__BackingField");
+        if (visualsManaged == 0)
+            return;
+        visualsNative = NativeUi.NativePtr(h, visualsManaged);
+        ulong bodyManaged = h.ReadAddr(visualsManaged, "_body");
+        bodyNative = bodyManaged != 0 ? NativeUi.NativePtr(h, bodyManaged) : 0;
+    }
+
+    /// <summary>
+    /// 单个锚点候选。Resolved=true 表示算出了坐标（Point=null 表示落在客户区外）；
+    /// Resolved=false 表示该来源读不到（字段/层级/矩形缺失）。
+    /// source: centerpos | hitbox | bounds | origin。
+    /// </summary>
+    private (ScreenPoint? Point, bool Resolved) ReadAnchorPoint(CreatureNodeRef nodeRef, string source,
+        ulong visualsManaged, ulong visuals, ulong body, float gx, float gy, float gsx, float gsy)
+    {
+        ClrReadHelper h = _helper!;
+        switch (source)
+        {
+            case "centerpos":
+            {
+                ulong managed = visualsManaged != 0
+                    ? h.ReadAddr(visualsManaged, "<VfxSpawnPosition>k__BackingField")
+                    : 0;
+                ulong node = managed != 0 ? NativeUi.NativePtr(h, managed) : 0;
+                if (node == 0
+                    || !NativePositions.TryComposeTo(node, nodeRef.Native, visuals, body, nodeIs2D: true,
+                        _readNative!, out float vx, out float vy, out _, out _))
+                    return (null, false);
+                return (ToClientVirtual(gx + gsx * vx, gy + gsy * vy, out bool inside), inside);
+            }
+            case "hitbox":
+            case "bounds":
+            {
+                ulong node;
+                if (source == "bounds")
+                {
+                    ulong managed = visualsManaged != 0
+                        ? h.ReadAddr(visualsManaged, "<Bounds>k__BackingField")
+                        : 0;
+                    node = managed != 0 ? NativeUi.NativePtr(h, managed) : 0;
+                }
+                else
+                {
+                    node = NativePositions.FindDescendantByName(nodeRef.Native, "Hitbox", _readNative!, 4);
+                }
+                if (node == 0
+                    || !NativePositions.TryComposeTo(node, nodeRef.Native, visuals, body, nodeIs2D: false,
+                        _readNative!, out float lx, out float ly, out float lsx, out float lsy)
+                    || !NativePositions.ReadRect(node + NativePositions.OfControlRect, _readNative!,
+                        out _, out _, out float w, out float hh)
+                    || w <= 0 || hh <= 0 || w > 4000 || hh > 4000)
+                    return (null, false);
+                return (ToClientVirtual(
+                    gx + gsx * (lx + lsx * w * 0.5f),
+                    gy + gsy * (ly + lsy * hh * 0.5f), out bool inside), inside);
+            }
+            default: // origin
+            {
+                return (ToClientVirtual(gx, gy, out bool inside), inside);
+            }
+        }
     }
 
     /// <summary>虚拟 1920×1080 → 客户区像素；越界返回 null 并带 inside=false。</summary>
