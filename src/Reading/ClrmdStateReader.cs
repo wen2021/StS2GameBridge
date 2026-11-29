@@ -242,15 +242,31 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
         EnsureAttached();
         ClrReadHelper h = _helper!;
         var sb = new System.Text.StringBuilder();
-        Dictionary<ulong, ulong> map = BuildCreatureNodeMap();
+        Dictionary<ulong, CreatureNodeRef> map = BuildCreatureNodeMap();
         sb.AppendLine($"creatureNodes mapped: {map.Count}");
         ulong cm = h.ReadStaticObj(CombatManagerType, "<Instance>k__BackingField").Address;
         ulong cs = h.ReadAddr(h.ReadAddr(cm, "_turnState"), "<State>k__BackingField");
         foreach (ulong e in h.ReadListAddrs(h.ReadAddr(cs, "_enemies")))
         {
             string id = ReadModelEntry(h.ReadAddr(e, "<Monster>k__BackingField"));
-            map.TryGetValue(e, out ulong np);
-            sb.AppendLine($"enemy {id} creature=0x{e:x} nativePtr=0x{np:x}");
+            bool mapped = map.TryGetValue(e, out CreatureNodeRef nodeRef);
+            (ScreenPoint? pt, string? src, string? err) = mapped
+                ? ReadCreatureAnchor(nodeRef)
+                : (null, null, "creature_node_missing");
+            sb.AppendLine($"enemy {id} creature=0x{e:x} node=0x{(mapped ? nodeRef.Managed : 0):x} "
+                          + $"native=0x{(mapped ? nodeRef.Native : 0):x} source={src ?? "-"} "
+                          + $"screen={(pt is { } p ? $"{p.X},{p.Y}" : "-")} error={err ?? "-"}");
+            if (mapped && nodeRef.Managed != 0)
+            {
+                ulong visuals = h.ReadAddr(nodeRef.Managed, "<Visuals>k__BackingField");
+                ulong visualsNative = visuals != 0 ? NativeUi.NativePtr(h, visuals) : 0;
+                ulong bounds = visuals != 0 ? h.ReadAddr(visuals, "<Bounds>k__BackingField") : 0;
+                ulong boundsNative = bounds != 0 ? NativeUi.NativePtr(h, bounds) : 0;
+                ulong center = visuals != 0 ? h.ReadAddr(visuals, "<VfxSpawnPosition>k__BackingField") : 0;
+                ulong centerNative = center != 0 ? NativeUi.NativePtr(h, center) : 0;
+                sb.AppendLine($"  visuals=0x{visuals:x}/0x{visualsNative:x} bounds=0x{bounds:x}/0x{boundsNative:x} "
+                              + $"centerpos=0x{center:x}/0x{centerNative:x}");
+            }
         }
         GameWindow.Rect rect = _window.ClientRect;
         sb.AppendLine($"clientRect={rect.Width}x{rect.Height}");
@@ -316,7 +332,7 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
         }
 
         // 敌人 + 坐标（UI 链 → NativePtr → NativePositions）。
-        Dictionary<ulong, ulong> nodeMap = BuildCreatureNodeMap();
+        Dictionary<ulong, CreatureNodeRef> nodeMap = BuildCreatureNodeMap();
         var enemies = new List<EnemySnapshot>();
         List<ulong> enemyAddrs = h.ReadListAddrs(h.ReadAddr(cs, "_enemies"));
         for (int i = 0; i < enemyAddrs.Count; i++)
@@ -641,7 +657,7 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
 
     // ---- 敌人 / 意图 --------------------------------------------------------
 
-    private EnemySnapshot ReadEnemy(ulong creatureAddr, int slot, Dictionary<ulong, ulong> nodeMap)
+    private EnemySnapshot ReadEnemy(ulong creatureAddr, int slot, Dictionary<ulong, CreatureNodeRef> nodeMap)
     {
         ClrReadHelper h = _helper!;
         int hp = h.ReadInt(creatureAddr, "_currentHp");
@@ -655,22 +671,26 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
 
         ScreenPoint? screen = null;
         string? screenSource = null;
-        if (nodeMap.TryGetValue(creatureAddr, out ulong nativePtr) && nativePtr != 0 && _readNative is not null)
+        string? positionError = null;
+        bool nodeMapped = nodeMap.TryGetValue(creatureAddr, out CreatureNodeRef nodeRef);
+        if (nodeMapped)
         {
-            (float X, float Y)? center = NativePositions.TryGetCenter(nativePtr, _readNative);
-            if (center.HasValue)
+            (screen, screenSource, positionError) = ReadCreatureAnchor(nodeRef);
+            // 新链路全失败时退回旧的 child[0]/CenterPos/Hitbox 算法（老屏型仍可用）。
+            if (screen is null && nodeRef.Native != 0 && _readNative is not null
+                && NativePositions.TryGetCenter(nodeRef.Native, _readNative) is { } legacy)
             {
-                GameWindow.Rect rect = _window.ClientRect;
-                if (!rect.IsEmpty)
+                screen = ToClientVirtual(legacy.X, legacy.Y, out _);
+                if (screen is not null)
                 {
-                    screen = new ScreenPoint
-                    {
-                        X = (int)Math.Round(center.Value.X * rect.Width / 1920.0),
-                        Y = (int)Math.Round(center.Value.Y * rect.Height / 1080.0),
-                    };
                     screenSource = "native";
+                    positionError = null;
                 }
             }
+        }
+        else
+        {
+            positionError = "creature_node_missing";
         }
 
         return new EnemySnapshot
@@ -687,6 +707,8 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
             Powers = powers,
             Screen = screen,
             ScreenSource = screenSource,
+            NodeMapped = nodeMapped,
+            PositionError = positionError,
             CombatId = combatId,
         };
     }
@@ -769,10 +791,13 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
 
     // ---- 敌人节点坐标（UI 链 §6.1）------------------------------------------
 
-    /// <summary>沿 NGame→NRun→NCombatRoom._creatureNodes 建 Creature地址→NativePtr 映射。</summary>
-    private Dictionary<ulong, ulong> BuildCreatureNodeMap()
+    /// <summary>托管 NCreature 地址 + 原生指针（锚点解析两者都要）。</summary>
+    private readonly record struct CreatureNodeRef(ulong Managed, ulong Native);
+
+    /// <summary>沿 NGame→NRun→NCombatRoom._creatureNodes 建 Creature地址→节点映射（托管 + 原生）。</summary>
+    private Dictionary<ulong, CreatureNodeRef> BuildCreatureNodeMap()
     {
-        var map = new Dictionary<ulong, ulong>();
+        var map = new Dictionary<ulong, CreatureNodeRef>();
         ClrReadHelper h = _helper!;
         ulong ngame = h.ReadStaticObj(NGameType, "<Instance>k__BackingField").Address;
         if (ngame == 0)
@@ -810,9 +835,111 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
             ClrInstanceField? npField = h.Field(h.TypeOf(node), "NativePtr");
             // NativePtr 是 internal nint（x64 下 8 字节），按 ulong 读原始指针值。
             ulong nativePtr = npField is null ? 0 : npField.Read<ulong>(node, interior: false);
-            map[entity] = nativePtr;
+            map[entity] = new CreatureNodeRef(node, nativePtr);
         }
         return map;
+    }
+
+    /// <summary>
+    /// 敌人锚点（虚拟 1920×1080）。优先用托管字段，不依赖 child[0]/节点名：
+    ///   NCreature.&lt;Visuals&gt; → NCreatureVisuals.&lt;Bounds&gt;（%Bounds，游戏布局包围盒）→
+    ///   &lt;VfxSpawnPosition&gt;（%CenterPos）→ 子树 Hitbox → NCreature 原点。
+    /// 返回 (客户区坐标, 来源, 失败原因)；来源 = bounds|centerpos|hitbox|origin。
+    /// </summary>
+    private (ScreenPoint? Screen, string? Source, string? Error) ReadCreatureAnchor(CreatureNodeRef nodeRef)
+    {
+        if (_readNative is null || _helper is null)
+            return (null, null, "native_reader_missing");
+        if (nodeRef.Native == 0)
+            return (null, null, "creature_node_native_missing");
+        ClrReadHelper h = _helper;
+
+        if (!NativePositions.TryGlobalTransform(nodeRef.Native, _readNative,
+                out float gx, out float gy, out float gsx, out float gsy))
+            return (null, null, "creature_global_unreadable");
+
+        ulong visualsManaged = h.ReadAddr(nodeRef.Managed, "<Visuals>k__BackingField");
+        ulong visuals = visualsManaged != 0 ? NativeUi.NativePtr(h, visualsManaged) : 0;
+        ulong bodyManaged = visualsManaged != 0 ? h.ReadAddr(visualsManaged, "_body") : 0;
+        ulong body = bodyManaged != 0 ? NativeUi.NativePtr(h, bodyManaged) : 0;
+
+        // 1) Bounds：%Bounds 是所有生物场景都有的 Control（NCombatRoom 布局就用它的 Size）。
+        if (visualsManaged != 0)
+        {
+            ulong boundsManaged = h.ReadAddr(visualsManaged, "<Bounds>k__BackingField");
+            ulong bounds = boundsManaged != 0 ? NativeUi.NativePtr(h, boundsManaged) : 0;
+            if (bounds != 0
+                && NativePositions.TryComposeTo(bounds, nodeRef.Native, visuals, body, nodeIs2D: false,
+                    _readNative, out float bx, out float by, out float bsx, out float bsy)
+                && NativePositions.ReadRect(bounds + NativePositions.OfControlRect, _readNative,
+                    out _, out _, out float bw, out float bh)
+                && bw > 0 && bh > 0 && bw <= 4000 && bh <= 4000)
+            {
+                ScreenPoint? point = ToClientVirtual(
+                    gx + gsx * (bx + bsx * bw * 0.5f),
+                    gy + gsy * (by + bsy * bh * 0.5f), out bool inside);
+                if (point is not null)
+                    return (point, "bounds", null);
+                if (!inside)
+                    return (null, "bounds", "position_outside_client");
+            }
+        }
+
+        // 2) %CenterPos（Marker2D）：层级可能比 Visuals 深，同样按已知 Node2D 跳组合。
+        if (visualsManaged != 0)
+        {
+            ulong vfxManaged = h.ReadAddr(visualsManaged, "<VfxSpawnPosition>k__BackingField");
+            ulong vfx = vfxManaged != 0 ? NativeUi.NativePtr(h, vfxManaged) : 0;
+            if (vfx != 0
+                && NativePositions.TryComposeTo(vfx, nodeRef.Native, visuals, body, nodeIs2D: true,
+                    _readNative, out float vx, out float vy, out _, out _))
+            {
+                ScreenPoint? point = ToClientVirtual(gx + gsx * vx, gy + gsy * vy, out bool inside);
+                if (point is not null)
+                    return (point, "centerpos", null);
+                if (!inside)
+                    return (null, "centerpos", "position_outside_client");
+            }
+        }
+
+        // 3) Hitbox：可能在 Visuals/body 子树里，BFS 找后代后按其所属层组合。
+        ulong hitbox = NativePositions.FindDescendantByName(nodeRef.Native, "Hitbox", _readNative, 4);
+        if (hitbox != 0
+            && NativePositions.TryComposeTo(hitbox, nodeRef.Native, visuals, body, nodeIs2D: false,
+                _readNative, out float hx, out float hy, out float hsx, out float hsy)
+            && NativePositions.ReadRect(hitbox + NativePositions.OfControlRect, _readNative,
+                out _, out _, out float hw, out float hh)
+            && hw > 0 && hh > 0 && hw <= 4000 && hh <= 4000)
+        {
+            ScreenPoint? point = ToClientVirtual(
+                gx + gsx * (hx + hsx * hw * 0.5f),
+                gy + gsy * (hy + hsy * hh * 0.5f), out bool inside);
+            if (point is not null)
+                return (point, "hitbox", null);
+            if (!inside)
+                return (null, "hitbox", "position_outside_client");
+        }
+
+        // 4) 最后兜底：NCreature 原点（脚底），至少保证有可点坐标。
+        ScreenPoint? origin = ToClientVirtual(gx, gy, out bool originInside);
+        return origin is not null
+            ? (origin, "origin", null)
+            : (null, "origin", originInside ? "no_anchor" : "position_outside_client");
+    }
+
+    /// <summary>虚拟 1920×1080 → 客户区像素；越界返回 null 并带 inside=false。</summary>
+    private ScreenPoint? ToClientVirtual(float vx, float vy, out bool insideClient)
+    {
+        insideClient = false;
+        GameWindow.Rect rect = _window.ClientRect;
+        if (rect.IsEmpty)
+            return null;
+        int x = (int)Math.Round(vx * rect.Width / 1920.0);
+        int y = (int)Math.Round(vy * rect.Height / 1080.0);
+        if (x < 0 || y < 0 || x >= rect.Width || y >= rect.Height)
+            return null;
+        insideClient = true;
+        return new ScreenPoint { X = x, Y = y };
     }
 
     // ---- 小工具 -------------------------------------------------------------

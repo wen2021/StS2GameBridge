@@ -1096,6 +1096,7 @@ public static class ObserveView
             };
         }
 
+        bool exhausted = payload.IsBlitz && payload.ChoicesRemaining is <= 0;
         var options = new List<ObserveOption>();
         foreach (ShopEntryInfo e in payload.Entries.Where(x => x.Stocked))
         {
@@ -1104,7 +1105,7 @@ public static class ObserveView
                 Id = $"shop:{e.Index}",
                 Kind = e.Category,
                 Label = e.Item,
-                Enabled = e.EnoughGold,
+                Enabled = e.EnoughGold && !exhausted,
                 Data = new Dictionary<string, object?>
                 {
                     ["category"] = e.Category,
@@ -1112,6 +1113,8 @@ public static class ObserveView
                     ["uid"] = e.Uid,
                     ["cost"] = e.Cost,
                     ["enoughGold"] = e.EnoughGold,
+                    ["blitz"] = payload.IsBlitz,
+                    ["reason"] = exhausted ? "blitz_choices_exhausted" : null,
                 },
             });
         }

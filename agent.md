@@ -26,7 +26,7 @@ $env:DOTNET_CLI_HOME='D:\makemod\sthes2\.dotnet_home'
 $env:NUGET_PACKAGES='D:\makemod\sthes2\.nuget\packages'
 dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
 
-# 单测（当前 253 断言）
+# 单测（当前 255 断言）
 dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
 
 # 一次性 CLI（stdout 只有 JSON）
@@ -91,7 +91,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 | `src/Loc/LocStore.cs` | 语言表懒加载 + 进程内缓存 + 当前语言→eng 回退 + 卡牌文本组装 |
 | `src/Loc/LocFormat.cs` | SmartFormat 子集（`diff`/`show`/`energyIcons`/`starIcons`）+ BBCode 剥除 |
 | `src/Loc/CardTextService.cs` | `/api/card-text` 与 CLI `cardtext` 的查询编排（vars 优先级/语言探测） |
-| `src/Loc/LocTextService.cs` | `/api/text` 与 CLI `text`：按 loc key 跨表查（cards/relics/potions/powers/events） |
+| `src/Loc/LocTextService.cs` | `/api/text`：按 loc key 跨表查（cards/relics/potions/powers/events） |
 | `src/Reading/ClrReadHelper.cs` | ClrMD 读取原语（`ReadAddr/ReadInt/ReadBool/ReadListAddrs/ReadHashSetRefValues/ReadStructInt`） |
 | `src/Native/NativeUi.cs` / `NativePositions.cs` | 原生节点 rect、global transform、children、`ToClient` 换算、`TryVisibleClickPoint`（按虚拟屏裁剪） |
 | `src/Native/InputSender.cs` | 输入门面：`PressKey/HoldKey/MoveMouse/Click/Hover/Wheel`；发送前 `EnsureForeground`，切不到前台抛 `InputRejectedException`（`Wheel` 向下=负 `mouseData`） |
@@ -100,7 +100,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 | `src/Actions/ScreenActions.cs` | 各屏动作实现（五重校验 + 轮询验证 + 指纹） |
 | `src/Actions/GameActions.cs` / `SequencePlayer.cs` | 战斗动作与批量序列（回合纪律在这里） |
 | `src/Contracts/RunSnapshot.cs` / `ScreenPayloads.cs` / `ActionOutcome.cs` | 输出契约（改字段要同步文档） |
-| `../SeqTest/Program.cs` | 假读器 + HTTP 断言（253 条） |
+| `../SeqTest/Program.cs` | 假读器 + HTTP 断言（255 条） |
 
 ## 5. 核心约定
 
@@ -143,7 +143,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 ## 8. 测试
 
 - `SeqTest` 启动假 `BridgeServer` + `FakeRunReader`，通过真实 HTTP 路径断言；
-  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 253）。
+  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 255）。
 - 单测不碰游戏，不验证真实坐标/UI；**UI 相关必须活体验证**。
 - 活体验证建议顺序：`observe` 看 phase → `act` → `run` 读状态 → 日志看 `[input]` 点击坐标。
 
@@ -174,6 +174,10 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
     `_single|_multiPreview{Confirm,Cancel}Button`（没有 `_previewConfirmButton`），预览时 `%Close` 会被禁用且坐标跑到窗口外。
     一律走 `ClrmdStateReader.ReadPreviewButtons`（字段链 → 容器子节点 `Confirm`/`Cancel` → 主确认兜底），
     坐标出口统一做客户区范围校验；取消预览用 `previewCancelScreen`，不要点 `%Close`。
+15. **敌人坐标优先用托管字段，不要按节点名/child[0]猜**：`NCreature.<Visuals>` → `NCreatureVisuals.<Bounds>`
+    （`%Bounds`，游戏布局包围盒）→ `<VfxSpawnPosition>` → 子树 `Hitbox` → NCreature 原点。
+    四怪/螃蟹 boss 曾因 `%CenterPos`/`%Hitbox` 层级深于直接子节点而解不出坐标；排查用 `GET /api/diagnose`，
+    看 `screenSource` / `positionError`。快速模式商店走 `_blitzEntries` + `%BlitzSlots`，别只读四个标准分类容器。
 
 ## 10. 文档索引
 

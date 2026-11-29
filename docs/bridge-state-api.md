@@ -81,7 +81,10 @@
       "hp": 20, "maxHp": 40, "block": 0, "alive": true,
       "intent": { "type": "attack", "value": 7, "hits": 1 },
       "powers": [ { "id": "doom", "amount": 8 } ],
-      "screen": { "x": 1040, "y": 450 }   // 客户区坐标，可直接用于点击
+      "screen": { "x": 1040, "y": 450 },  // 客户区坐标，可直接用于点击
+      "screenSource": "bounds",           // bounds|centerpos|hitbox|origin|native|null
+      "nodeMapped": true,                 // false=NCreature 节点没找到（坐标必为 null）
+      "positionError": null               // creature_node_missing|position_outside_client|no_anchor…
     }
   ],
   "piles": { "draw": 2, "discard": 5, "exhaust": 0 }
@@ -90,8 +93,10 @@
 
 - 不在战斗时 `inCombat:false`，hand/enemies 为空数组，其余字段尽力而为。
 - `intent.value` / `intent.hits` 为 **null 表示未知**（伤害/次数来自动态委托闭包，读不到时不再给 0/1）。
-- `screen` 坐标来源优先级：托管侧布局字段 > Godot 节点原生 transform（经 NativePtr）> 槽位推算。
-  若某来源不可用，`screen` 给 null 并在 `screenSource` 字段说明，禁止瞎猜坐标。
+- `screen` 坐标来源优先级（2026-11-29 重构）：`NCreature.<Visuals>` → `NCreatureVisuals.<Bounds>`（游戏布局包围盒，
+  必有）→ `<VfxSpawnPosition>`（%CenterPos）→ 子树 Hitbox → NCreature 原点；老算法 `TryGetCenter` 仅作最后兜底。
+  来源写进 `screenSource`；解不出时 `screen=null` + `positionError`，禁止瞎猜坐标。
+  排查用 `GET /api/diagnose`（或 CLI `diagnose`）：输出每个敌人的 node/native、visuals/bounds/centerpos 指针与失败原因。
 - 读取失败（附加断开、字段缺失）时 `ok:false` + `error`，不要返回半真半假的数据。
 - 一致性：快照内手牌数与容器计数不符时重读一次；仍不符则报错。
 
@@ -536,6 +541,7 @@ POST /api/act {"id":"endturn"}
 ```jsonc
 "shop": {
   "isOpen": true, "gold": 117,
+  "isBlitz": false, "choicesRemaining": null, // 快速模式（Blitz）商店：条目来自 _blitzEntries
   "backScreen": { "x": 200, "y": 900 },      // 关闭货架（NMerchantInventory._backButton）
   "proceedScreen": { "x": 1217, "y": 579 },  // 离开商店（NMerchantRoom._proceedButton）
   "entries": [
@@ -563,6 +569,11 @@ POST /api/act {"id":"endturn"}
 - `{"id":"shop:leave"}` 离开。货架展开时先点 `backScreen` 并轮询 `isOpen==false`（≤2.5s），再点 `proceedScreen`；
   关不掉或坐标缺失直接 `rejected`（`shop back button coordinate unavailable`）。
 - 买删卡服务（`removal`）后进入 `NDeckCardSelectScreen`（`screen=card_select`），选牌见 §17。
+- **快速模式（Blitz）商店**：`isBlitz=true`、`choicesRemaining` 为剩余选择次数；条目 `category="blitz"`，
+  `item` = `BlitzMerchantEntryType` 名（`CardUpgrade` / `CardReward` / `Relic` / `CardRemoval` …），`cost=0`，
+  `stocked` = 条目 `Status==Available`，坐标取 `%BlitzSlots` 的 3 列槽位。`choicesRemaining<=0` 时 observe 全部禁用
+  （`reason=blitz_choices_exhausted`）。部分条目购买会弹子屏（选牌/升级/移除），此时 `shop:buy` 返回
+  `applied_but_unverified` 属预期，随后 `observe` 新屏即可。
 
 ## 14. 休息处（`screen:"rest"`）
 
@@ -1072,9 +1083,7 @@ GET /api/text?keys=A,B&table=powers&lang=zhs
 ### 24.3 CLI
 
 ```powershell
-dotnet exec GameBridge.dll text DIVINE_RIGHT.description --vars Stars:1
-dotnet exec GameBridge.dll text BIG_FISH.pages.INITIAL.options.FISH.title,LEAVE.title --table events
-dotnet exec GameBridge.dll text RITUAL_POWER.title --lang eng
+
 ```
 
 ## 25. 输入注入：SendInput（要求游戏在前台）

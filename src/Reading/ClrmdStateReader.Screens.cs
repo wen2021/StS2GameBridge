@@ -119,6 +119,41 @@ public sealed partial class ClrmdStateReader
         if (inv == 0)
             return null;
 
+        // 快速模式（Blitz）商店：货架是 _blitzEntries + %BlitzSlots（3 列），没有标准四个分类容器。
+        List<ulong> blitz = h.ReadListAddrs(h.ReadAddr(inv, "_blitzEntries"));
+        if (blitz.Count > 0)
+        {
+            var blitzEntries = new List<ShopEntryInfo>();
+            List<ScreenPoint?> blitzCenters =
+                ReadSlotCenters(h.ReadAddr(invNode, "_blitzContainer"), blitz.Count);
+            for (int i = 0; i < blitz.Count; i++)
+            {
+                blitzEntries.Add(new ShopEntryInfo
+                {
+                    Index = i,
+                    Category = "blitz",
+                    LocalIndex = i,
+                    Item = BlitzEntryName(ShortTypeName(h.TypeOf(blitz[i]))),
+                    Cost = 0,
+                    EnoughGold = true,
+                    Stocked = h.ReadInt(blitz[i], "<Status>k__BackingField") == 0,
+                    Screen = i < blitzCenters.Count ? blitzCenters[i] : null,
+                });
+            }
+
+            return new ShopPayload
+            {
+                IsOpen = h.ReadBool(invNode, "<IsOpen>k__BackingField"),
+                Gold = gold,
+                OpenScreen = TryNativeCenter(h.ReadAddr(roomNode, "_merchantButton")),
+                Entries = blitzEntries,
+                IsBlitz = true,
+                ChoicesRemaining = h.ReadInt(inv, "<BlitzChoicesRemaining>k__BackingField"),
+                BackScreen = TryNativeCenter(h.ReadAddr(invNode, "_backButton")),
+                ProceedScreen = TryNativeCenter(h.ReadAddr(roomNode, "_proceedButton")),
+            };
+        }
+
         var entries = new List<ShopEntryInfo>();
         int index = 0;
 
@@ -167,6 +202,19 @@ public sealed partial class ClrmdStateReader
             BackScreen = TryNativeCenter(h.ReadAddr(invNode, "_backButton")),
             ProceedScreen = TryNativeCenter(h.ReadAddr(roomNode, "_proceedButton")),
         };
+    }
+
+    /// <summary>BlitzMerchant&lt;Xxx&gt;Entry → Xxx（与 BlitzMerchantEntryType 枚举同名）。</summary>
+    private static string BlitzEntryName(string typeName)
+    {
+        const string prefix = "BlitzMerchant";
+        const string suffix = "Entry";
+        string name = typeName;
+        if (name.StartsWith(prefix, StringComparison.Ordinal))
+            name = name[prefix.Length..];
+        if (name.EndsWith(suffix, StringComparison.Ordinal))
+            name = name[..^suffix.Length];
+        return name;
     }
 
     private void AddShopCardEntries(ClrReadHelper h, List<ShopEntryInfo> into, List<ulong> raw,

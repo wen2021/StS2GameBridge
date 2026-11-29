@@ -42,6 +42,10 @@ public sealed record ShopPayload
     /// <summary>点击商人打开货架（NMerchantRoom._merchantButton）；未展开时用。</summary>
     public ScreenPoint? OpenScreen { get; init; }
     public List<ShopEntryInfo> Entries { get; init; } = new();
+    /// <summary>快速模式（Blitz）商店：条目来自 _blitzEntries / %BlitzSlots。</summary>
+    public bool IsBlitz { get; init; }
+    /// <summary>Blitz 剩余选择次数（非 Blitz 为 null）。</summary>
+    public int? ChoicesRemaining { get; init; }
     /// <summary>返回按钮（关闭货架）客户区中心；读不到为 null。</summary>
     public ScreenPoint? BackScreen { get; init; }
     /// <summary>离开商店（ProceedButton）客户区中心。</summary>

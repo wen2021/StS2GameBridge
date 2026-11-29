@@ -126,6 +126,86 @@ internal static class NativePositions
         return 0;
     }
 
+    /// <summary>
+    /// 深度优先（BFS）在子树里按节点名找后代；用于 %Hitbox 等可能被场景嵌深的节点。
+    /// 最多 maxDepth 层、512 个节点。
+    /// </summary>
+    internal static ulong FindDescendantByName(ulong parent, string name, ReadNativeMemory read, int maxDepth = 4)
+    {
+        if (parent == 0 || read is null) return 0;
+        var queue = new System.Collections.Generic.Queue<(ulong Node, int Depth)>();
+        queue.Enqueue((parent, 0));
+        int visited = 0;
+        while (queue.Count > 0 && visited < 512)
+        {
+            (ulong node, int depth) = queue.Dequeue();
+            visited++;
+            int count = ReadInt(node + OfNodeChildCount, read);
+            ulong arr = ReadPtr(node + OfNodeChildren, read);
+            if (count <= 0 || count > MaxChildren || arr == 0) continue;
+            for (int i = 0; i < count && i < MaxChildren; i++)
+            {
+                ulong child = ReadPtr(arr + (ulong)(i * 8), read);
+                if (child == 0) continue;
+                if (ReadNodeName(child, read) == name) return child;
+                if (depth + 1 < maxDepth) queue.Enqueue((child, depth + 1));
+            }
+        }
+        return 0;
+    }
+
+    /// <summary>
+    /// 从 node 沿 parent 链组合到 stopAt（不含 stopAt），返回 node 局部空间原点在 stopAt 局部空间中的
+    /// 位置与累计缩放。node2dA/node2dB 这两层按 Node2D xform 读，其余按 Control rect+scale 读；
+    /// nodeIs2D 指定 node 自身类型。用于 NCreature→Visuals(Node2D)→body(Node2D)→Bounds/CenterPos 混合链。
+    /// </summary>
+    internal static bool TryComposeTo(ulong node, ulong stopAt, ulong node2dA, ulong node2dB,
+        bool nodeIs2D, ReadNativeMemory read, out float x, out float y, out float sx, out float sy)
+    {
+        x = y = 0; sx = sy = 1;
+        if (node == 0 || read is null) return false;
+        if (!TryLocal(node, nodeIs2D || node == node2dA || node == node2dB, read, out x, out y, out sx, out sy))
+            return false;
+
+        ulong cur = ReadPtr(node + OfNodeParent, read);
+        int hops = 0;
+        while (cur != 0 && cur != stopAt && hops < 8)
+        {
+            bool is2D = cur == node2dA || cur == node2dB;
+            if (!TryLocal(cur, is2D, read, out float px, out float py, out float psx, out float psy))
+                return false;
+            x = px + psx * x;
+            y = py + psy * y;
+            sx *= psx;
+            sy *= psy;
+            if (!SaneLocal(x, y) || !SaneScale(sx, sy)) return false;
+            cur = ReadPtr(cur + OfNodeParent, read);
+            hops++;
+        }
+        if (cur != 0 && cur != stopAt) return false; // 8 跳还没到 stopAt：链路异常
+        return SaneLocal(x, y) && SaneScale(sx, sy);
+    }
+
+    private static bool TryLocal(ulong node, bool isNode2D, ReadNativeMemory read,
+        out float x, out float y, out float sx, out float sy)
+    {
+        x = y = 0; sx = sy = 1;
+        if (isNode2D)
+        {
+            if (!ReadVec(node + OfNode2DXform + 0x10, read, out x, out y)
+                || !ReadVec(node + OfNode2DXform, read, out sx, out _)          // xx @0x42c
+                || !ReadVec(node + OfNode2DXform + 0x0c, read, out sy, out _))  // yy @0x438
+                return false;
+        }
+        else
+        {
+            if (!ReadRect(node + OfControlRect, read, out x, out y, out _, out _)
+                || !ReadVec(node + OfControlScale, read, out sx, out sy))
+                return false;
+        }
+        return SaneLocal(x, y) && SaneScale(sx, sy);
+    }
+
     /// <summary>读节点名（Godot StringName → UTF-32）。读不出返回 null。</summary>
     internal static string? ReadNodeName(ulong node, ReadNativeMemory read)
     {

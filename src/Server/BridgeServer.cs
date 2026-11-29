@@ -40,6 +40,7 @@ public sealed class BridgeServer : IDisposable
     private readonly DecisionActions? _decisions;
     private readonly CardTextService? _cardText;
     private readonly LocTextService? _text;
+    private readonly Func<string>? _diagnose;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly JsonSerializerOptions _json = new()
@@ -54,7 +55,7 @@ public sealed class BridgeServer : IDisposable
     private static readonly JsonSerializerOptions BodyJson = new() { PropertyNameCaseInsensitive = true };
 
     public BridgeServer(GameWindow window, InputSender input, GameActions actions, IStateReader state, int port,
-        IRunStateReader? run = null, LocStore? loc = null)
+        IRunStateReader? run = null, LocStore? loc = null, Func<string>? diagnose = null)
     {
         _window = window;
         _input = input;
@@ -64,6 +65,7 @@ public sealed class BridgeServer : IDisposable
         _run = run;
         _cardText = loc is null ? null : new CardTextService(loc, state);
         _text = loc is null ? null : new LocTextService(loc, state);
+        _diagnose = diagnose;
         _runActions = run is null ? null : new RunActions(run, input);
         _decisions = run is null
             ? null
@@ -273,6 +275,7 @@ public sealed class BridgeServer : IDisposable
                             "POST /api/action/pick-card-reward",
                             "GET /api/card-text",
                             "GET /api/text",
+                            "GET /api/diagnose",
                         },
                     });
 
@@ -456,6 +459,15 @@ public sealed class BridgeServer : IDisposable
                     var seq = JsonSerializer.Deserialize<SequenceRequest>(request.Body, BodyJson)
                               ?? throw new ArgumentException("请求体解析为空");
                     return (200, _sequence.Play(seq));
+                }
+
+                case "/api/diagnose":
+                {
+                    if (_diagnose is null)
+                    {
+                        return (200, new { ok = false, error = "diagnose not configured" });
+                    }
+                    return (200, new { ok = true, text = _diagnose() });
                 }
 
                 case "/api/run":

@@ -84,10 +84,14 @@ public sealed record EnemySnapshot
     public bool Alive { get; init; }
     public IntentSnapshot? Intent { get; init; }
     public List<PowerSnapshot> Powers { get; init; } = new();
-    /// <summary>客户区坐标（可点击）；null=未解出，见 ScreenSource。</summary>
+    /// <summary>客户区坐标（可点击）；null=未解出，见 ScreenSource / PositionError。</summary>
     public ScreenPoint? Screen { get; init; }
-    /// <summary>native | layout | null。</summary>
+    /// <summary>锚点来源：bounds | centerpos | hitbox | origin | native | null。</summary>
     public string? ScreenSource { get; init; }
+    /// <summary>true=NCreature 节点已找到；false 时坐标必为 null。</summary>
+    public bool NodeMapped { get; init; }
+    /// <summary>坐标解不出时的原因（creature_node_missing / position_outside_client / no_anchor …）。</summary>
+    public string? PositionError { get; init; }
     /// <summary>战斗内目标 id（Creature.CombatId）。</summary>
     public uint? CombatId { get; init; }
 }

@@ -57,7 +57,8 @@ switch (command)
             ? $"[loc] pck={loc.PckPath} lang={loc.Lang} 可用语种={string.Join('/', loc.Languages)}"
             : $"[loc] 不可用: {locError}");
 
-        using var server = new BridgeServer(window, input, actions, stateReader, port, stateReader, loc);
+        using var server = new BridgeServer(window, input, actions, stateReader, port, stateReader, loc,
+            stateReader.DiagnoseNodes);
         server.Start();
         Console.WriteLine("按 Ctrl+C 退出。");
         var exit = new ManualResetEventSlim();
@@ -77,6 +78,13 @@ switch (command)
         Console.WriteLine($"client=({window.ClientRect.X},{window.ClientRect.Y}) {window.ClientRect.Width}x{window.ClientRect.Height}");
         Console.WriteLine($"foreground={window.IsForeground()}");
         return window.Found ? 0 : 1;
+    }
+
+    case "diagnose":
+    {
+        var reader = new ClrmdStateReader(window);
+        Console.WriteLine(reader.DiagnoseNodes());
+        return 0;
     }
 
     case "capture":
@@ -422,70 +430,8 @@ switch (command)
         return response.Ok ? 0 : 1;
     }
 
-    case "text":
-    {
-        var keys = new List<string>();
-        string? lang = null;
-        string? table = null;
-        string? pckPath = null;
-        string? varSpec = null;
-        bool raw = false;
-
-        while (argIndex < args.Length)
-        {
-            switch (args[argIndex])
-            {
-                case "--lang":
-                    lang = ++argIndex < args.Length ? args[argIndex] : null;
-                    break;
-                case "--table":
-                    table = ++argIndex < args.Length ? args[argIndex] : null;
-                    break;
-                case "--pck":
-                    pckPath = ++argIndex < args.Length ? args[argIndex] : null;
-                    break;
-                case "--vars":
-                    varSpec = ++argIndex < args.Length ? args[argIndex] : null;
-                    break;
-                case "--raw":
-                    raw = true;
-                    break;
-                default:
-                    foreach (string part in args[argIndex].Split(',',
-                                 StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                    {
-                        keys.Add(part);
-                    }
-
-                    break;
-            }
-
-            argIndex++;
-        }
-
-        if (keys.Count == 0)
-        {
-            Console.Error.WriteLine("用法: GameBridge text <KEY[,KEY...]> [--table cards|relics|potions|powers|events|all] [--lang zhs] [--raw] [--vars Damage:9] [--pck 路径]");
-            return 2;
-        }
-
-        using LocStore loc = LocStore.Create(ResolvePckPath(pckPath), "zhs", out _);
-        var reader = new ClrmdStateReader(window);
-        var service = new LocTextService(loc, reader);
-        var response = service.Query(new TextQuery
-        {
-            Keys = keys,
-            Lang = lang,
-            Table = table ?? "all",
-            Raw = raw,
-            Vars = CardTextService.ParseVarSpec(varSpec),
-        });
-        Console.WriteLine(JsonSerializer.Serialize(response, jsonOpts));
-        return response.Ok ? 0 : 1;
-    }
-
     default:
-        Console.Error.WriteLine("命令: serve | status | capture | key | hold | click | select | play | endturn | state | enemies | piles | run | mapinfo | observe | act | cardtext | text | pick-reward | skip-rewards | pick-card-reward | seq");
+        Console.Error.WriteLine("命令: serve | status | diagnose | capture | key | hold | click | select | play | endturn | state | enemies | piles | run | mapinfo | observe | act | cardtext | pick-reward | skip-rewards | pick-card-reward | seq");
         return 2;
 }
 

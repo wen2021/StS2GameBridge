@@ -19,7 +19,7 @@
 | 能力 | 状态 | 方式 |
 | --- | --- | --- |
 | 全量战斗快照 | ✅ | `GET /api/state` / CLI `state`：手牌 id/费用/当前费用/伤害/目标类型/关键词、敌人血量/意图/buff、能量、牌堆 |
-| 敌人定位 | ✅ | `GET /api/enemies`：客户区坐标，`screenSource=native`（Godot 原生内存实测标定） |
+| 敌人定位 | ✅ | `GET /api/enemies`：客户区坐标，锚点来源 `screenSource=bounds/centerpos/hitbox/origin`（多来源兜底 + `/api/diagnose`） |
 | 批量顺序出牌 | ✅ | `POST /api/action/play-sequence` / CLI `seq`：uid>id>slot 解析、目标策略、每步重读+验证 |
 | 全流程快照 | ✅ | `GET /api/run` / CLI `run`：屏幕判别（combat/rewards/map/event/card_reward/…）+ run 元信息 + 各屏负载 |
 | 奖励屏读/选/跳过 | ✅ | `pick-reward` / `skip-rewards` / `pick-card-reward`：按钮坐标按对象地址对齐，点后重读验证 |
@@ -27,7 +27,7 @@
 | 地图有向图 + 选点 | ✅ | `GET /api/map`（70 节点/85 边，一份快照出全图）/ `act {"id":"map:3,6"}`（只点可走节点） |
 | 单步操作 | ✅ | select / play-at / endturn / confirm / cancel / map / keys |
 | 卡牌文本 | ✅ | `GET /api/card-text` / CLI `cardtext`：中文名 + 描述，离线读 PCK，变量按实例替换（已活体验证 zhs/eng） |
-| 任意文本 | ✅ | `GET /api/text` / CLI `text`：按 loc key 跨表查遗物/药水/能力/事件选项文本；变量没凑齐如实标 `textPartial` |
+| 任意文本 | ✅ | `GET /api/text`：按 loc key 跨表查遗物/药水/能力/事件选项文本；变量没凑齐如实标 `textPartial` |
 | 输入注入（SendInput） | ✅ | 键鼠一律 `SendInput`；发送前 `EnsureForeground`，切不到前台就拒绝（不会盲点） |
 | 找窗口 / 切前台 / 截屏 | ✅ | status / focus / capture |
 | 安全保护 | ✅ | 发送输入前切不到前台就**拒绝发送**；快照读失败拒绝执行；验证失败右键清理（不按 Escape，避免误开暂停菜单） |
@@ -58,12 +58,12 @@ dotnet tools\GameBridge\bin\Release\net10.0-windows\GameBridge.dll serve --port 
 # CLI
 dotnet ...GameBridge.dll state                 # 全量战斗快照 JSON
 dotnet ...GameBridge.dll enemies               # 敌人 + 屏幕坐标
+dotnet ...GameBridge.dll diagnose              # 每个敌人的锚点来源/指针/失败原因
 dotnet ...GameBridge.dll run                   # 全流程快照 JSON
 dotnet ...GameBridge.dll observe               # 决策视图（phase + 选项 id）
 dotnet ...GameBridge.dll act reward:gold:0     # 语义动作（act skip / act card:1 / act play:<uid> enemy:<uid>）
 dotnet ...GameBridge.dll cardtext BASH --lang zhs        # 卡牌中文名 + 描述（描述里变量保留占位符）
 dotnet ...GameBridge.dll cardtext --uid 0x20131a5d290    # 从手牌实例读变量，得到当前生效文本
-dotnet ...GameBridge.dll text DIVINE_RIGHT.description --vars Stars:1   # 任意 loc key（遗物/药水/能力/事件选项）
 dotnet ...GameBridge.dll pick-reward 0         # 领第 0 项奖励（重读定位+验证）
 dotnet ...GameBridge.dll skip-rewards          # 跳过整套奖励 / 点 proceed 退出
 dotnet ...GameBridge.dll pick-card-reward 1    # 选卡屏选第 1 张
@@ -118,7 +118,7 @@ GET /api/piles      三个牌堆的逐张内容（仅战斗内）
     "intent": { "type": "attack", "value": 6, "hits": 1 },
     "powers": [ { "id": "DOOM_POWER", "amount": 13 } ],
     "screen": { "x": 1021, "y": 473 },   // 客户区像素，可直接点
-    "screenSource": "native", "combatId": 1
+    "screenSource": "bounds", "nodeMapped": true, "positionError": null, "combatId": 1
   } ],
   "piles": { "draw": 7, "discard": 0, "exhaust": 0 }
 }
@@ -200,7 +200,7 @@ POST /api/action/pick-card-reward      {"index":1}
 | 屏 | 语义来源 | 坐标来源 |
 |---|---|---|
 | event | `EventModel._currentOptions`（`EventOption`） | `NEventLayout._optionsContainer` 原生子节点（custom 布局退回堆枚举） |
-| shop | `MerchantInventory` 五类条目列表（未开架只给 `shop:open`） | 各分类容器原生子节点的 `Hitbox` 子节点中心 |
+| shop | `MerchantInventory` 五类条目列表；快速模式（Blitz）走 `_blitzEntries` + `%BlitzSlots`（未开架只给 `shop:open`） | 各分类容器原生子节点的 `Hitbox` 子节点中心 |
 | rest | `RestSiteSynchronizer._restSites[local].options` | `NRestSiteRoom._choicesContainer` 原生子节点 |
 | treasure | `NTreasureRoom` 阶段字段 + `TreasureRoomRelicSynchronizer.CurrentRelics` | `_chestButton` / `_holdersInUse` / `_proceedButton` |
 
@@ -319,7 +319,7 @@ GameBridge/
     LocStore.cs            语言表懒加载缓存（当前语言 → eng 回退）+ 卡牌文本组装 + 跨表 key 查询
     LocFormat.cs           SmartFormat 子集（diff/show/energyIcons/starIcons）+ BBCode 剥除
     CardTextService.cs     /api/card-text 与 CLI cardtext 的查询编排
-    LocTextService.cs      /api/text 与 CLI text：按 loc key 跨表查任意文本
+    LocTextService.cs      /api/text：按 loc key 跨表查任意文本
   src/Actions/             决策视图与各屏动作
     ObserveView.cs         /api/observe：快照 → 决策视图（phase + 语义 option id，剥掉坐标）
     DecisionActions.cs     /api/act：语义 id → 执行层（校验相位/选项后调对应 Actions）
@@ -350,7 +350,7 @@ GameBridge/
 - API 契约：[docs/bridge-state-api.md](docs/bridge-state-api.md)
 - 阶段与待办：[docs/handoff-fullrun-api.md](docs/handoff-fullrun-api.md)
 - **二次开发指南：[agent.md](agent.md)**（架构、代码地图、新增一屏步骤、已知坑）
-- 测试：`tools/SeqTest`（253 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
+- 测试：`tools/SeqTest`（255 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
 
 ## 运行日志
 
