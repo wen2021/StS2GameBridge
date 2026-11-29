@@ -109,7 +109,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
   按钮坐标统一做客户区校验，预览取消改点 `previewCancelScreen` 并以 `previewActive=false` 验证；
   `observe` 对无坐标的 confirm/cancel 标 `enabled=false` + `data.reason`。**需实机复验**。
 - 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
-- Git：HEAD = `df89112`（输入回到 `SendInput` 单通道，保留手牌点击点等修复）。
+- Git：HEAD = `c8e758c`（输入回到 `SendInput` 单通道；选卡预览态按钮坐标多来源读取）。
 
 ---
 
