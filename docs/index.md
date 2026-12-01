@@ -26,7 +26,7 @@ $env:GAMEBRIDGE_LOG='D:\makemod\sthes2\tools\GameBridge\gamebridge.log'   # 可�
 
 # 构建
 dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
-# 断言（255 条，不碰游戏）
+# 断言（258 条，不碰游戏）
 dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
 
 # 单次 CLI（必须用 dotnet exec，别用 apphost exe）
@@ -78,7 +78,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 
 | 路径 | 用途 |
 | --- | --- |
-| `tools/SeqTest/` | 255 条断言（假读器 + 真 HTTP 路径 + observe 就绪守卫） |
+| `tools/SeqTest/` | 258 条断言（假读器 + 真 HTTP 路径 + observe 就绪守卫） |
 | `tools/NativeProbe/` | 原生节点树勘察探针 |
 | `tools/CardCatalogCheck/` | 卡目录编译自检 |
 | `sthes2/docs/full-decomp/`、`docs/dc/` | 反编译参考（3899 文件；根目录 `decomp/` 是过期 0.113.1，别用） |
@@ -95,7 +95,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 - 通用文本：`GET /api/text` 已活体验证（cards/relics/potions/powers/events 跨表、变量缺失如实标注）。
 - 手牌选择态（`hand_select`）：改为按 uid 点 holder 命中区 + `_selectedCards` 回读校验，补了事件房内嵌战斗入口与
   `select:cancel`。**holder 点击与取消入口尚未实机跑过滤型选牌**（需要一张能触发从手牌选牌的牌）。
-- 测试：**255 断言全绿**；构建 0 错误（3 条既有可空性警告）。
+- 测试：**258 断言全绿**；构建 0 错误（3 条既有可空性警告）。
 - 输入通道：只有 `SendInput` 一条，发送前 `EnsureForeground`（切不到前台就拒绝，细节见 `bridge-state-api.md §25`）。
   2026-11-29 实机证明游戏窗口非前台时 Godot 忽略 `PostMessage` 投递的键盘消息，后台通道与自动回退已整体移除，
   `--input` / `inputprobe` 参数不存在。手牌 holder 几何中心落在虚拟屏下沿之外、导致 `hand_select` 点空的问题
@@ -121,6 +121,14 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
   Control pivot**——多怪时相机/敌人容器整体缩放（pivot 在屏幕中心），链累加统一偏左上（实测 ~150/90 虚拟像素）。
   改为优先读 NCreature 自身缓存的 `global_transform`（`0x3e8`，渲染真值，含 pivot），链累加只兜底；
   `diagnose` 打印 `frame=cached|chain`、global/chain 对比与各候选。**需实机复验四怪、Kaiser Crab、Blitz 商店**。
+- 实战反馈第 7 条（遗物/事件选牌屏，2026-12-01）：`NChooseACardSelectionScreen` 不是网格屏，候选走 `_cards`、
+  坐标取 `_cardRow` 原生子节点、跳过走 `_canSkip`/`_skipButton`；`observe` 完全读不到候选时给
+  `supported=false + waitingReason=card_choice_unreadable`。**需实机复验"铅制镇纸"选牌与跳过**。
+- 实战反馈第 8 条（费用/可打出状态，2026-12-01）：新增 `ClrmdStateReader.Cost.cs`，按游戏
+  `Hook.ModifyEnergyCostInCombat` 两轮遍历重放 12 个真实 override（Tangled/BrilliantScarf/Free*/Corruption 等）；
+  `CardSnapshot` 新增 `costVerified` / `playableReason`（`unplayable_keyword|cost_unverified|not_enough_energy|turn_phase`），
+  `Playable` 改为 fail-closed；`CombatSnapshot` 新增 `targeting/targetingKnown`；`play` 选牌后未进瞄准态即返回
+  `card_unplayable` 且不再空点敌人。**需实机复验 Tangled 加费局面与"牌面费用=桥费用"**。
 - 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
 - Git：HEAD = `779a460`（敌人坐标改用 NCreature 缓存 `global_transform`，修正缩放容器 pivot 偏移）。
 
@@ -178,7 +186,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 ### 6.2 开发纪律
 
 1. 改任何 payload 字段 → 立刻同步 `docs/bridge-state-api.md` + `README.md` + 断言，否则调用方和文档一起烂。
-2. 每次改动后必须跑：构建 + `SeqTest` 255 断言，全绿才算完成。
+2. 每次改动后必须跑：构建 + `SeqTest` 258 断言，全绿才算完成。
 3. 单测覆盖不到 UI/坐标，**涉及坐标的改动必须活体验证**（`observe` → `act` → `run` → 看日志 `[input]` 的真实点击坐标）。
 4. 新增一屏严格按 `agent.md §7` 的八步走，别自创流程。
 5. 先重读、不预测：每个动作前后都以真实快照为准，成功标准是"观测到状态变化"，不是"点了就当成功"。

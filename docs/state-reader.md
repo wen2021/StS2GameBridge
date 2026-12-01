@@ -32,12 +32,13 @@ LocalContext.<NetId>k__BackingField (静态 ulong?) 匹配 _allies 中 <Player>.
 
 ### 1.3 卡牌（`ReadCard`）
 - `id = <Id>.Entry`；`Name` 暂填 id（中文名/描述走 `GET /api/card-text`，见 bridge-state-api.md §23）。`Uid`=托管地址，`Slot`=手牌序号。
-- **费用**：`_energyCost`（懒创建可能 null）→ `<Canonical>`(印刷 Cost)、`_base`、`<CostsX>`。CurrentCost 按 §4.3 重放 `_localModifiers`（Absolute/Relative × IsReduceOnly），`max(0,·)`；X 卡 CurrentCost=当前能量；`_base<0` 直接返回；`_energyCost==null` 用 `CardCatalog.CanonicalCost` 兜底。
+- **费用**：`_energyCost`（懒创建可能 null）→ `<Canonical>`(印刷 Cost)、`_base`、`<CostsX>`。CurrentCost 与 `CardEnergyCost.GetWithModifiers(All)` 同序：`_base` → `_localModifiers`（Absolute/Relative × IsReduceOnly）→ **全局 hook 重放**（`Hook.ModifyEnergyCostInCombat`，见 §1.7）→ `max(0,·)`；X 卡 CurrentCost=当前能量；`_base<0` 直接返回；`_energyCost==null` 用 `CardCatalog.CanonicalCost` 兜底且 `CostVerified=false`。
 - **伤害/格挡**：`_dynamicVars._vars` 字典 `"Damage"`/`"Block"`（回退 `"CalculatedDamage"`/`"CalculatedBlock"`）的 `_baseValue`/`_previewValue`（decimal 16 字节按 §0.4 读）。Damage=preview、DamageBase=base、Block=preview。
 - **升级**：`_currentUpgradeLevel>0`。
 - **关键词**：`_keywords ∪ _keywordsAddedFromOutside − _keywordsRemovedFromOutside`（HashSet 读）；`_keywords==null` 时用 `CardCatalog.Keywords` 兜底。映射 exhaust/ethereal/innate/unplayable/retain/sly/eternal。
 - **TargetType/Type**：优先背衬字段 `<TargetType>/<Type>k__BackingField`，`CardCatalog.TryGet(类型短名)` 命中则覆盖；**3 张条件卡运行时判定**（见 §3）。target 映射 enemy/none/all/self/ally。
-- **Playable** = `CurrentCost<=energy && 无 unplayable && phase==3`。
+- **CostVerified / PlayableReason**：`CostVerified=false` 表示费用没能按游戏完整规则重放（`_energyCost` 缺失、owner 读不到、BrilliantScarf 的 Cards 阈值或 VoidForm 计数读不到、ChoLimbs/Coda 依赖 MelodyCmd 历史）。`Playable` 只在 `CostVerified` 时依赖费用比较，原因优先级 `unplayable_keyword > cost_unverified > not_enough_energy > turn_phase`，可打出时 `PlayableReason=null`。
+- **Playable** = `CostVerified && CurrentCost<=energy && 无 unplayable && phase==3`（fail-closed）。
 - **TransformsInto** = `_transformIntoAfterPlay.<Id>.Entry`。
 
 ### 1.4 敌人意图（`ReadIntent`）
@@ -61,6 +62,24 @@ LocalContext.<NetId>k__BackingField (静态 ulong?) 匹配 _allies 中 <Player>.
 - Nullable<T>：`ReadStruct` → `hasValue`/`value` 字段 interior 读。
 - string：`ReadString`（字段）/ 原始地址按 .NET x64 布局（len@+8, UTF-16@+12）读。
 - 数组：`ClrType.GetArrayElementAddress` + 批量 `IMemoryReader.Read`。
+
+### 1.7 费用全局 hook（`ClrmdStateReader.Cost.cs`）
+- 游戏入口：`Hook.ModifyEnergyCostInCombat`（`originalCost<0` 原样返回；否则先遍历全部 listener 的 non-late，再遍历全部 late）。
+- listener 顺序 = `ICombatState.IterateHookListeners()`：每个 creature（先 `_allies` 后 `_enemies`）的 `_powers`，
+  玩家的 `_relics`（跳过 `_isMelted`），然后是药水/orbs/所有牌堆卡/Modifiers/RunModels。
+- 全部 override 中只有 **12 个真实实现**（其余是测试 mock），已逐条重放：
+  - non-late：`SpikedGauntlets`（同 owner Power +1）、`BorrowedTimePower`（同 owner +`_amount`）、
+    `CuriousPower`（同 owner Power 且 cost>0，−`_amount` 到 0）、`TangledPower`（卡带 `Entangled` affliction 且同玩家 +`_amount`）；
+  - late（置 0）：`BrilliantScarf`（同 owner 且本回合已打出 `Cards.BaseValue-1` 张）、`CorruptionPower`（同 owner Skill）、
+    `EnsemblePower`（非 same-owner）、`FreeAttackPower`/`FreeSkillPower`/`FreePowerPower`（同 owner 对应类型）、
+    `VeilpiercerPower`（同 owner 且 Ethereal）、`VoidFormPower`（同 owner 且 `Data.cardsPlayedThisTurn < _amount`）。
+- 手牌 pile 恒为 Hand，直接满足各规则的 `PileType.Hand|Play` 条件。
+- `ChoLimbs`/`Coda` 的减费依赖 `MelodyCmd` 本回合历史 → `CostVerified=false`（fail-closed）。
+
+### 1.8 瞄准态（`Targeting` / `TargetingKnown`）
+- `NGame.<Instance> → <RootSceneContainer>._currentScene (NRun) → <GlobalUi>k__BackingField → <TargetManager>._targetMode != 0`。
+- `TargetingKnown=false` 表示链路断（不在 NRun/GlobalUi/TargetManager 未挂），此时不要用 `Targeting` 判断。
+- 用途：`play` 选牌后若 `TargetingKnown && !Targeting`，说明游戏没接受这次选牌（费用/禁打判定），不再点击目标。
 
 ## 2. 实测输出（对照当前战局）
 
@@ -116,7 +135,7 @@ LocalContext.<NetId>k__BackingField (静态 ulong?) 匹配 _allies 中 <Player>.
 附加本身 2–4ms、CreateRuntime 热态 ~100ms（见 clrmd-poc）；首次 Read 的开销主要在 DAC/运行时初始化与首批类型 materialize，之后快照读取极快（~1ms），满足每步重读快照的出牌循环需求。
 
 ## 6. 未决问题 / 限制
-1. **全局费用 hook 未重放**：CurrentCost = `_base` + 本地修正，未含 `Hook.ModifyEnergyCostInCombat`（其他卡/power/遗物全局修正，无缓存字段）。需扫描场上 power/遗物重放，后续再做。
+1. **全局费用 hook 已重放**（见 §1.7）：CurrentCost 现在走 `_base → _localModifiers → Hook.ModifyEnergyCostInCombat → max(0,·)`；读不到必需状态时 `CostVerified=false` 且 `Playable=false`。实机需复验 Tangled/BrilliantScarf 等局面。
 2. **意图最终显示伤害**：读闭包基础 damage，未含 Hook.ModifyDamage（Weak/Vulnerable/Shrink 等）。本局 NIBBIT 基础 12 与期望一致；有修正时显示值会偏离。卡牌伤害用 `_previewValue`（最近显示值，含 hook）已较准。
 3. **敌人坐标**：`NativePositions.TryGetCenter` 仍是占位（返回 null），故 `Screen=null`。接线已验证（nativePtr 非零），待 native-coords 子代理实现后自动生效。
 4. **关键词非空 HashSet 未实测**：本局牌组（Strike/Defend/Bash/Scourge/BlightStrike）无关键词卡，`_keywords` 均 `_count=0`（空集合 `_slots=null` 已验证处理正确）。非空路径按 state-map §0.5 标准 .NET 9 布局实现（字段名解析 HashCode/Value，兼容大小写），未在本战局实证。

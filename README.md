@@ -104,12 +104,14 @@ GET /api/piles      三个牌堆的逐张内容（仅战斗内）
     "uid": 1679772685152,       // 托管对象地址=稳定实例 id（跨抽牌/变形追踪用）
     "id": "BASH", "name": "BASH",
     "cost": 2,                  // 印刷费用
-    "currentCost": 2,           // 当前生效费用（含临时修正；X 卡=当前能量）
+    "currentCost": 2,           // 当前生效费用（本地修正+全局 hook；X 卡=当前能量；读不全时 costVerified=false）
+    "costVerified": true,       // false=费用没能完整重放，勿信 currentCost
     "target": "enemy",          // enemy|self|none|all|ally
     "type": "attack",
     "damage": 8,                // 当前显示值（含力量/易伤等 hook 的最近预览）
     "damageBase": 8,            // 基础值
     "block": 0, "upgraded": false, "keywords": [], "playable": true,
+    "playableReason": null,     // unplayable_keyword|cost_unverified|not_enough_energy|turn_phase
     "transformsInto": null      // 打出后变形目标
   } ],
   "enemies": [ {
@@ -350,7 +352,7 @@ GameBridge/
 - API 契约：[docs/bridge-state-api.md](docs/bridge-state-api.md)
 - 阶段与待办：[docs/handoff-fullrun-api.md](docs/handoff-fullrun-api.md)
 - **二次开发指南：[agent.md](agent.md)**（架构、代码地图、新增一屏步骤、已知坑）
-- 测试：`tools/SeqTest`（255 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
+- 测试：`tools/SeqTest`（258 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
 
 ## 运行日志
 
@@ -376,7 +378,8 @@ CLI 非 `serve` 命令只写文件、不回显，保证 stdout 只有结果 JSON
    绝不乱按键。因此自动化期间不能同时用电脑操作别的窗口（光标会被移动、前台会被抢）。
 2. **截屏是桌面抓图**：被遮挡时截到遮挡物（状态读取不受影响，走内存）。
 3. **原生偏移绑定 Godot 4.5.1**：游戏更新引擎后需重新标定（`tools/NativeProbe` 可复现）。
-4. **全局 hook 未重放**：currentCost 含本地修正不含全局遗物修正；damage 是最近预览值而非结算值（实战误差极小）。
+4. **全局费用 hook 已重放**：currentCost = `_base`→`_localModifiers`→`Hook.ModifyEnergyCostInCombat`（12 个真实 override），
+   读不到必需状态时 `costVerified=false` 且 `playable=false`；damage 仍是最近预览值而非结算值（实战误差极小）。
 5. **意图伤害读闭包基础值**：动态委托的怪读不到数值时给 0（类型仍准确）。
 6. **快照里的卡牌名仍是 id**：高频快照不背本地化文本；中文名/描述按需查 `GET /api/card-text`（离线读 PCK，
    变量按实例替换，`docs/bridge-state-api.md` §23）。遗物/药水/能力/事件选项的文本尚未接（TODO T13 剩余部分）。

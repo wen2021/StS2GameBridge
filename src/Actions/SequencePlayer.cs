@@ -285,7 +285,17 @@ public sealed class SequencePlayer
         // ---- 可行性 ----
         if (!card.Playable)
         {
-            return Fail("skipped", $"not playable (currentCost={card.CurrentCost}, energy={energyBefore?.ToString() ?? "?"})", card);
+            return new StepResult
+            {
+                Step = index,
+                Status = "skipped",
+                Code = Codes.CardUnplayable,
+                Uid = card.Uid,
+                Card = card.Id,
+                EnergyBefore = energyBefore,
+                Reason = $"not playable ({card.PlayableReason ?? "unknown"}: "
+                         + $"currentCost={card.CurrentCost}, energy={energyBefore?.ToString() ?? "?"})",
+            };
         }
 
         // ---- 目标解析 ----
@@ -341,6 +351,34 @@ public sealed class SequencePlayer
             _sleep(SelectToPlayDelayMs);
             if (useClick)
             {
+                // 选牌后没有进入瞄准态 = 游戏没接受这次选牌（运行时费用/禁打判定），
+                // 继续点敌人只会空点一次再被 verify 判失败；这里直接止损并给可判别错误码。
+                // 只对单目标牌做探针：NTargetManager.StartTargeting 仅支持 IsSingleTarget()
+                // （群体牌 target=all 不会进入瞄准态，探针会误判）。
+                bool singleTarget = card.Target is "enemy" or "ally";
+                if (singleTarget)
+                {
+                    CombatSnapshot probe = _reader.Read();
+                    if (probe.Ok && probe.InCombat && probe.TargetingKnown && !probe.Targeting
+                        && probe.Hand.Any(c => c.Uid == card.Uid)
+                        && probe.Player?.Energy == energyBefore)
+                    {
+                        TryCancel();
+                        return new StepResult
+                        {
+                            Step = index,
+                            Status = "failed",
+                            Code = Codes.CardUnplayable,
+                            Uid = card.Uid,
+                            Card = card.Id,
+                            EnergyBefore = energyBefore,
+                            EnergyAfter = probe.Player?.Energy,
+                            Reason = "card was not selected (no targeting after select): "
+                                     + $"currentCost={card.CurrentCost}, energy={energyBefore?.ToString() ?? "?"}",
+                            InputSent = true,
+                        };
+                    }
+                }
                 _executor.ClickAt(enemy!.Screen!.X, enemy.Screen.Y);
             }
             else
@@ -414,6 +452,7 @@ public sealed class SequencePlayer
         {
             Step = index,
             Status = "failed",
+            Code = Codes.VerifyFailed,
             Uid = card.Uid,
             Card = card.Id,
             EnergyBefore = energyBefore,

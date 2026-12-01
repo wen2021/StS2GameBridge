@@ -78,4 +78,6 @@ public static class Codes
     public const string PreviewConfirmUnavailable = "preview_confirm_unavailable";
     /// <summary>预览态取消按钮读不到有效坐标（按钮未挂树/坐标在窗口外）。</summary>
     public const string PreviewCancelUnavailable = "preview_cancel_unavailable";
+    /// <summary>这张牌此刻打不出（费用不足/被费用 hook 禁打/费用无法确认）；局面未变。</summary>
+    public const string CardUnplayable = "card_unplayable";
 }

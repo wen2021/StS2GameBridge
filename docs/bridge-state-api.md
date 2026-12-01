@@ -63,13 +63,15 @@
       "id": "STRIKE_IRONCLAD",    // 卡牌模型 id（ModelId.Entry）
       "name": "STRIKE_IRONCLAD",  // 暂等于 id；中文名/描述走 GET /api/card-text（§23）
       "cost": 1,                  // 基础费用
-      "currentCost": 1,           // 当前生效费用（临时减费/增费后）
+      "currentCost": 1,           // 当前生效费用（本地修正 + 全局费用 hook；读不全时见 costVerified）
+      "costVerified": true,       // false=费用没能完整重放（如 _energyCost 缺失/Tangled 阈值读不到），此时勿信 currentCost
       "target": "enemy",          // enemy | none | all（是否需要指定目标）
       "damage": 6,                // 当前生效伤害（含 Shrink 等修正），无则 0
       "block": 0,
       "upgraded": false,
       "keywords": ["exhaust"],    // 消耗/虚无/保留等
-      "playable": true            // currentCost <= energy 且无禁止打出标记
+      "playable": true,           // costVerified && currentCost<=energy && 无禁止打出 && phase==3
+      "playableReason": null      // unplayable_keyword | cost_unverified | not_enough_energy | turn_phase
     }
   ],
   "enemies": [
@@ -87,7 +89,9 @@
       "positionError": null               // creature_node_missing|position_outside_client|no_anchor…
     }
   ],
-  "piles": { "draw": 2, "discard": 5, "exhaust": 0 }
+  "piles": { "draw": 2, "discard": 5, "exhaust": 0 },
+  "targeting": false,            // 是否在瞄准态（指向牌/药水等待目标）
+  "targetingKnown": true         // false=瞄准态读取链断，勿用 targeting 判断
 }
 ```
 
@@ -435,6 +439,7 @@ POST /api/act {"id":"endturn"}
 | `state_read_failed` | 已附加到进程但读取报错 | 重读；持续失败按附加断开处理 |
 | `preview_confirm_unavailable` | 选卡预览态确认按钮读不到有效坐标 | 不要重点；上报/等下一帧，或 `card_select:cancel` |
 | `preview_cancel_unavailable` | 选卡预览态取消按钮读不到有效坐标 | 不要重点；上报/等下一帧 |
+| `card_unplayable` | 这张牌此刻打不出（`cost_unverified` / 费用不足 / 被费用 hook 禁打；选牌后未进入瞄准态） | 换牌或结束回合；不要重试同一张 |
 
 未归类的失败 `code` 为 `null`，此时按 `status` 分支即可。
 

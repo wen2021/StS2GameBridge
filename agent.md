@@ -182,6 +182,16 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 16. **全局坐标要取 NCreature 自身缓存的 `global_transform`（`0x3e8`），不要只用 parent 链累加**：
     多怪时游戏会整体缩放相机/敌人容器（pivot 在屏幕中心），链累加忽略 pivot 会统一偏左上（实测 ~150/90 虚拟像素）。
     NCreature 自身的缓存是渲染真值；只有"定位后才挂树"的子节点缓存会滞后。
+17. **手牌费用必须重放全局 hook，不能只看 `_base`+`_localModifiers`**：`CardEnergyCost.GetWithModifiers(All)`
+    之后还有 `Hook.ModifyEnergyCostInCombat`（两轮：全部 non-late → 全部 late），listener 顺序 =
+    `ICombatState.IterateHookListeners()`（先 `_allies` 后 `_enemies` 的 `_powers`，再各玩家 `_relics`（跳过 `_isMelted`））。
+    实机曾出现"牌面显示 2、桥报 1"（TangledPower + `Entangled` affliction 加费），导致连续 `play` verify failed。
+    桥实现在 `src/Reading/ClrmdStateReader.Cost.cs`（12 个真实 override）；读不到 owner/Cards 阈值/VoidForm 计数，
+    或 `ChoLimbs`/`Coda`（依赖 MelodyCmd 历史）时 `CostVerified=false`、`Playable=false`（fail-closed）。
+    新增改费模型时同步 `IsCostListener`/`IsLateCostListener` 与 `ApplyCostHooks`。
+18. **`NChooseACardSelectionScreen` 不是网格选牌屏**：遗物/事件触发的"选择一张牌"没有 `_grid`/`_prefs`/`_selectedCards`，
+    候选在 `_cards`（IReadOnlyList<CardModel>），坐标取 `_cardRow` 的原生子节点（顺序=卡序），
+    点 holder 即选中并立刻关屏；跳过走 `_canSkip`/`_skipButton`。原来的 `_grid==0` 早退会返回空 payload。
 
 ## 10. 文档索引
 

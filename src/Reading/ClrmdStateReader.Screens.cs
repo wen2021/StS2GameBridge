@@ -414,13 +414,20 @@ public sealed partial class ClrmdStateReader
     // ---- 药水槽（P4） -------------------------------------------------------
 
     /// <summary>NTargetManager.IsInSelection：GlobalUi.TargetManager._targetMode != None。</summary>
-    private bool ReadTargeting(ulong gui)
+    private bool ReadTargeting(ulong gui) => TryReadTargeting(gui, out bool targeting) && targeting;
+
+    /// <summary>同上，但区分"读到 false"与"读不到"：返回 false 表示链路断，targeting 不可信。</summary>
+    private bool TryReadTargeting(ulong gui, out bool targeting)
     {
+        targeting = false;
         if (gui == 0)
             return false;
         ClrReadHelper h = _helper!;
         ulong targetManager = h.ReadAddr(gui, "<TargetManager>k__BackingField");
-        return targetManager != 0 && h.ReadInt(targetManager, "_targetMode") != 0;
+        if (targetManager == 0)
+            return false;
+        targeting = h.ReadInt(targetManager, "_targetMode") != 0;
+        return true;
     }
 
     /// <summary>
@@ -726,6 +733,47 @@ public sealed partial class ClrmdStateReader
                 CancelScreen = TryNativeCenter(h.ReadAddr(screen, "_previewCancelButton")),
                 SkipScreen = TryNativeCenter(h.ReadAddr(screen, "_skipButton")),
                 CanSkip = h.ReadBool(screen, "_canSkip"),
+            };
+        }
+
+        // 单行选牌屏（NChooseACardSelectionScreen，遗物/事件触发，如 LeadPaperweight）：
+        // 没有 _grid/_prefs/_selectedCards，候选在 screen._cards（IReadOnlyList<CardModel>），
+        // holder 是 _cardRow 的原生子节点；点击即选中并立刻关屏，跳过按钮是另一条出口（_canSkip）。
+        if (grid == 0 && kind.Contains("ChooseACard", StringComparison.Ordinal))
+        {
+            List<ulong> rowCards = ReadSequence(h.ReadAddr(screen, "_cards"));
+            var rowCenters = new List<ScreenPoint?>();
+            ulong row = h.ReadAddr(screen, "_cardRow");
+            ulong rowNative = row != 0 ? NativeUi.NativePtr(h, row) : 0;
+            if (rowNative != 0 && _readNative is not null)
+                rowCenters.AddRange(NativeUi.Children(rowNative, _readNative, 16).Select(TryNativeCenterOfNative));
+
+            var rowInfos = new List<CardSelectCardInfo>();
+            for (int i = 0; i < rowCards.Count; i++)
+            {
+                ScreenPoint? point = i < rowCenters.Count ? rowCenters[i] : null;
+                rowInfos.Add(new CardSelectCardInfo
+                {
+                    Index = i,
+                    Id = ReadModelEntry(rowCards[i]),
+                    Uid = rowCards[i],
+                    Upgraded = h.ReadInt(rowCards[i], "_currentUpgradeLevel") > 0,
+                    Selected = false,
+                    Visible = point is not null,
+                    Screen = point,
+                });
+            }
+
+            return new CardSelectPayload
+            {
+                Kind = kind,
+                PrefsRead = false,
+                MinSelect = -1,
+                MaxSelect = -1,
+                Cancelable = false,
+                Cards = rowInfos,
+                CanSkip = h.ReadBool(screen, "_canSkip"),
+                SkipScreen = TryNativeCenter(h.ReadAddr(screen, "_skipButton")),
             };
         }
 

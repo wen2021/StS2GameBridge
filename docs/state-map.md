@@ -260,7 +260,10 @@ cost = _base
 `LocalCostModifier`（来源 LocalCostModifier.cs）：`<Amount>k__BackingField`(int)、`<Type>k__BackingField`(LocalCostType: None=0, Absolute=1 设为, Relative=2 加减)、`<Expiration>k__BackingField`(Flags: EndOfCombat=0, EndOfTurn=2, WhenPlayed=4)、`<IsReduceOnly>k__BackingField`(bool，只降不升)。
 Modify 规则：Absolute → IsReduceOnly ? min(cur,Amount) : Amount；Relative → IsReduceOnly ? min(cur,cur+Amount) : cur+Amount。
 清理：回合结束移除带 EndOfTurn 的项（EndOfTurnCleanup）；打出后移除带 WhenPlayed 的项（AfterCardPlayedCleanup）。
-**外部读取建议**：读 `_base` + 逐项重放 `_localModifiers` 得到"本地当前费用"；全局修正需扫描场上 power/遗物（无缓存字段）。X 卡显示费用 = 玩家 `_energy`。
+**外部读取建议**：读 `_base` + 逐项重放 `_localModifiers` 得到"本地当前费用"；全局修正按 `Hook.ModifyEnergyCostInCombat` 重放——
+listener 顺序 = `ICombatState.IterateHookListeners()`（先 `_allies` 后 `_enemies` 的 `_powers`，再各玩家 `_relics`（跳过 `_isMelted`），然后药水/orbs/所有牌堆卡/Modifiers/RunModels），
+先跑全部 non-late 再跑全部 late。桥已实现（`src/Reading/ClrmdStateReader.Cost.cs`，12 个真实 override），
+读不到 owner/Cards 阈值/VoidForm 计数或 `ChoLimbs`/`Coda`（依赖 MelodyCmd 历史）时置 `CostVerified=false`（fail-closed）。X 卡显示费用 = 玩家 `_energy`。
 
 星能费用：`CardModel._baseStarCost`（基础）+ `_temporaryStarCosts`（TemporaryCardCost：`<Cost>k__BackingField` int、`<ClearsWhenTurnEnds>k__BackingField` bool、`<ClearsWhenCardIsPlayed>k__BackingField` bool；取列表最后一项生效）。另有 TemporaryCardCostOffset（`<Offset>k__BackingField` int + 同样两个 bool）用于相对偏移。来源 TemporaryCardCost.cs / TemporaryCardCostOffset.cs。
 

@@ -5,7 +5,9 @@
 - 说明：agent 侧已对以下问题做了容错（静默等待、超时止损），但根因在桥，需要桥侧修复才能真正解决。
 - 处理状态：第 1–3 条已实现（`96e8383`，第 2 条复验后再修于 `40d98e9`）；第 4 条处理为**移除后台通道、输入回到 `SendInput` 单通道**（2026-11-29）；
   第 5 条已实现（`c8e758c`）；第 6 条两次修复：锚点优先级改回 `%CenterPos`→Hitbox→原点（`%Bounds` 只进诊断），
-  再用 NCreature 缓存 `global_transform` 修正缩放容器 pivot 偏移。均需实机复验。
+  再用 NCreature 缓存 `global_transform` 修正缩放容器 pivot 偏移。第 7 条已实现（`NChooseACardSelectionScreen` 分支 + `card_choice_unreadable`）；
+  第 8 条已实现（费用全局 hook 重放 + `CostVerified`/`PlayableReason` fail-closed + `card_unplayable` + 选牌后瞄准态探针）。
+  均需实机复验。
 
 ---
 
@@ -318,6 +320,23 @@ verify failed: card still in hand, energy unchanged, target hp unchanged
 每次都在同一位置失败、同一位置成功。建议检查 `%CenterPos` 是否取自 `NEnemy` 父节点局部坐标
 或未叠加某个容器/画布偏移（4 个敌人偏差方向一致，更像统一的容器偏移而不是单点误差）。
 
+### 已修复（`779a460`，2026-11-29 23:05 复验通过）
+
+`779a460 fix: 敌人坐标改用 NCreature 缓存 global_transform（修正缩放容器 pivot 偏移）` 之后：
+
+```
+slot 0: 720,399   slot 1: 886,421   slot 2: 1067,413   slot 3: 1248,406
+```
+
+与实测位置一致（此前为 618,342 / 784,363 / 965,355 / 1145,349）。语义出牌复验：
+
+```
+POST /api/act {"id":"play:...","target":"enemy:..."} → {"ok":true,"status":"played"}
+手牌 5→4，敌人 HP 29→23
+```
+
+本条关闭。
+
 处理（2026-11-29）：判断正确，就是**统一的容器偏移**。旧实现用原生 parent 链累加位置，
 丢掉了 Control 缩放时的 `pivot_offset`——多怪时游戏把相机/敌人容器整体缩小（pivot 在屏幕中心 (960,540)），
 漏掉 `pivot*(1-scale)` 就会统一偏左上，量级正好是观测到的 ~(150,90) 虚拟像素（scale≈0.84）。
@@ -326,8 +345,93 @@ verify failed: card still in hand, energy unchanged, target hp unchanged
 
 ---
 
+## 7. 遗物/事件触发的选牌屏不返回任何选项，observe 永久不可交互（P0，流程卡死）
+
+- 发现版本：2026-12-01 实机（单人铁甲战士，事件拾取遗物"铅制镇纸"）
+
+### 现象
+
+事件里选 `event:0`（拾取"铅制镇纸"）→ 结果 `selected`，随后弹出该遗物触发的选牌屏
+（截图：标题"选择一张牌"，2 张无色牌，底部"跳过"）。此时 `observe` 持续返回：
+
+```
+phase=card_choice, interactive=false, options=[], also=[], waitingReason=null, retryAfterMs=null
+```
+
+agent 侧只能打 `等待 500ms（card_choice）`，无限空转（本次连刷 30 秒以上），无法选牌也无法跳过。
+
+### 定位
+
+- [src/Reading/ClrmdStateReader.Run.cs](../src/Reading/ClrmdStateReader.Run.cs#L185-L186)：
+  仅当 `screen == "card_reward"` 时读 `ReadCardReward(overlayTop)`。
+- [src/Reading/ClrmdStateReader.Run.cs](../src/Reading/ClrmdStateReader.Run.cs#L686-L716) `ReadCardReward`
+  只读 `NCardRewardSelectionScreen._options` 与 `_cardRow` 原生子节点。
+  遗物/事件触发的选牌复用了同一屏类型，但选项来源不是 `_options`，于是 `Options=[]`。
+- [src/Actions/ObserveView.cs](../src/Actions/ObserveView.cs#L996-L1030) `BuildCardChoice`：
+  payload 为空时仍返回 `phase=card_choice` + 空 options，没有 `Waiting`/`WaitingReason`。
+  `ObserveView.Build` 因此算出 `interactive=false`，调用方却无法区分"等待"与"读不到"。
+
+### 修改要求
+
+1. 增加遗物/事件选牌的选项来源：`_options` 为空时，从 `_cardRow` 的原生子节点枚举选项
+   （数量即选项数，坐标沿用现有 holder 中心逻辑），或从遗物/事件的卡牌奖励字段反推卡 id。
+2. 至少给出可执行的 `card:0..N` 与 `skip`（跳过按钮），保证能推进流程。
+3. 完全读不到选项时不要返回空 options 的 card_choice：给 `supported=false` +
+   `waitingReason=card_choice_unreadable`（或 ok=false + 明确 code），让调用方能止损并上报。
+
+### 验收
+
+- 触发"铅制镇纸"选牌后 2 秒内，`observe` 返回 `card:0`、`card:1` 与 `skip`，且 `interactive=true`。
+- 选一张或点跳过都能离开该屏，流程继续。
+
+---
+
+## 8. 手牌运行时费用/可打出状态未反映实际值，play 连续 verify failed（P0，战斗空转）
+
+- 发现版本：2026-12-01 实机（两局共两次，均在战斗内）
+
+### 现象
+
+模型按 `observe` 返回的 `cost` 与 `enabled` 规划出牌，实际连续失败：
+
+```
+play:<uid> → failed（verify failed: card still in hand, energy unchanged, target hp unchanged）
+```
+
+- 14:43 一回合内 5 连失败（模型换牌继续试：耸肩、防御、打击、痛击全部打不出）；
+- 14:58 又一次 5 连失败（打击×2、剑柄打击），只能等 agent 屏蔽后结束回合。
+- 同屏截图（客户区 1361×764）：能量 2/3，手牌"防御"牌面显示费用 **2**、"打击"显示 1，
+  与桥给出的 `cost=1`、`enabled=true` 不一致——说明运行时费用修正没有被读到。
+
+### 定位
+
+- [src/Reading/ClrmdStateReader.cs](../src/Reading/ClrmdStateReader.cs#L494-L540)：`currentCost`
+  由 `_base` + `_localModifiers` 重放；第 533 行注释自己写明"全局 hook 无缓存字段，略（见报告）"。
+  因此全局 hook / 外部效果产生的费用修正（加费、减费、禁打）不会进入 `CurrentCost`。
+- [src/Reading/ClrmdStateReader.cs](../src/Reading/ClrmdStateReader.cs#L597)：
+  `playable = currentCost <= energy && ...` 基于错误费用推导，给出 `Enabled=true` 的假象。
+- [src/Actions/SequencePlayer.cs](../src/Actions/SequencePlayer.cs#L286-L288)：同样按 `card.Playable`
+  判定，失败时只回通用 verify 文案，上层无法得知"费用不足/被禁打"。
+
+### 修改要求
+
+1. 读取当回合实际生效费用（卡牌上已结算的费用字段）；若只能重放，需把全局 hook 产生的修正算进去。
+2. 读不到实际费用时 `Playable` 宁可按 fail-closed 处理（false/null 并给 reason），不要给 true。
+3. act 失败时返回可判别错误码，如 `card_unplayable`（附 currentCost/energy）替代统一 verify 文案。
+
+### 验收
+
+- 费用被修改的局面下，`observe` 的 `cost` 与实际牌面一致；打不出的牌 `enabled=false`。
+- agent 不再出现"连续多张牌 invalid play → 5 次失败"的空转。
+
+---
+
 ## 附：agent 侧已有的容错（供参考，不替代桥修复）
 
 - 同一动作连续 2 次 `applied_but_unverified` → 本屏内屏蔽该动作 + 静默 8 秒（期间只读状态、不调模型）。
+- 同一动作连续 2 次 `failed` → 本轮内屏蔽该 id。
 - 桥长时间停在 `*_loading` / `unknown` / `menu`：60 秒打印警告，超过 5 分钟自动停止运行。
-- 因此 1、2 两个问题不会让 agent 无限空转，但功能仍然不可用，需要桥侧修复。
+- 桥返回了相位但既无任何选项、也无 `waitingReason`（如第 7 条的空 `card_choice`）：
+  60 秒打印"桥可能未适配该界面"警告，超过 3 分钟自动停止运行。
+- 战斗内本回合 `play` 失败累计 ≥3 次：判定费用/可打出状态不可信，直接结束回合收敛（避免无限换牌空转）。
+- 因此 1、2、7、8 几个问题不会让 agent 无限空转，但功能仍然不可用，需要桥侧修复。

@@ -568,6 +568,11 @@ public static class ObserveView
                 Data = new Dictionary<string, object?>
                 {
                     ["cost"] = card.CurrentCost,
+                    // 费用是否按游戏完整规则重放（全局 hook 已计入）；false 时 cost 只是下界。
+                    ["costVerified"] = card.CostVerified,
+                    // 不可打出原因：unplayable_keyword | cost_unverified | not_enough_energy | turn_phase。
+                    ["playableReason"] = card.PlayableReason,
+                    ["energy"] = combat.Player?.Energy,
                     ["damage"] = card.Damage,
                     ["block"] = card.Block,
                     ["target"] = card.Target,
@@ -763,6 +768,24 @@ public static class ObserveView
         CardSelectPayload? p = run.CardSelect;
         if (p is null)
             return Waiting(run, "card_select_loading", 400);
+
+        // 屏在、但候选一张都读不到：不能返回"空 options 的 card_choice"（调用方无法区分等待与读不到）。
+        if (p.Cards.Count == 0 && p.Bundles.Count == 0)
+        {
+            return new ObserveSnapshot
+            {
+                Ok = true,
+                Phase = "card_choice",
+                Supported = false,
+                Waiting = true,
+                WaitingReason = "card_choice_unreadable",
+                RetryAfterMs = 500,
+                Note = $"card_select type={p.Kind}: no candidates readable",
+                Player = Me(run),
+                Run = run.Run,
+                Screen = run.Screen,
+            };
+        }
 
         var options = new List<ObserveOption>();
         if (p.Bundles.Count > 0)

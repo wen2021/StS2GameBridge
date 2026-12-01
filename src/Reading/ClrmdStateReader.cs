@@ -343,8 +343,10 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
 
                 ulong handPile = h.ReadAddr(pcs, "<Hand>k__BackingField");
                 List<ulong> cards = h.ReadListAddrs(h.ReadAddr(handPile, "_cards"));
+                // 费用全局 hook 的 listener 列表每份快照只建一次（顺序与游戏 IterateHookListeners 一致）。
+                List<CostListener> costHooks = ReadCostListeners(cs);
                 for (int i = 0; i < cards.Count; i++)
-                    hand.Add(ReadCard(cards[i], i, energy, phase, meCreature));
+                    hand.Add(ReadCard(cards[i], i, energy, phase, meCreature, costHooks));
 
                 piles = new PileSnapshot
                 {
@@ -379,6 +381,7 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
         List<ulong> readyPlayers = h.ReadHashSetRefValues(h.ReadAddr(ts, "<PlayersReadyToEndTurn>k__BackingField"));
         bool localEndTurnReady = playerAddr != 0 && readyPlayers.Contains(playerAddr);
         int playerCount = h.ReadListCount(h.ReadAddr(cs, "_allies"));
+        (bool targetingKnown, bool targeting) = ReadTargetingState();
 
         return new CombatSnapshot
         {
@@ -395,6 +398,8 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
             Hand = hand,
             Enemies = enemies,
             Piles = piles,
+            Targeting = targeting,
+            TargetingKnown = targetingKnown,
         };
     }
 
@@ -491,7 +496,8 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
 
     // ---- 卡牌 ---------------------------------------------------------------
 
-    private CardSnapshot ReadCard(ulong cardAddr, int slot, int energy, int phase, ulong myCreature)
+    private CardSnapshot ReadCard(ulong cardAddr, int slot, int energy, int phase, ulong myCreature,
+        List<CostListener> costHooks)
     {
         ClrReadHelper h = _helper!;
         string id = ReadModelEntry(cardAddr);
@@ -499,44 +505,38 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
         bool catalogHit = CardCatalog.TryGet(typeShort, out CardInfo cat);
 
         // 费用：_energyCost 懒创建，可能 null。
+        // 与 CardEnergyCost.GetWithModifiers(All) 同序：_base → _localModifiers → 全局 hook → max(0, ·)。
         ulong ec = h.ReadAddr(cardAddr, "_energyCost");
-        int cost, currentCost;
+        int cost;
+        int baseCost = 0;
+        int localCost = 0;
         bool costsX = false;
-        if (ec != 0)
+        bool ecRead = ec != 0;
+        if (ecRead)
         {
             cost = h.ReadInt(ec, "<Canonical>k__BackingField");
-            int baseCost = h.ReadInt(ec, "_base");
+            baseCost = h.ReadInt(ec, "_base");
             costsX = h.ReadBool(ec, "<CostsX>k__BackingField");
-            if (costsX)
+            if (!costsX && baseCost >= 0)
             {
-                currentCost = energy; // X 卡实际花费 = 当前能量
-            }
-            else if (baseCost < 0)
-            {
-                currentCost = baseCost; // 负基础费直接返回（§4.3）
-            }
-            else
-            {
-                int c = baseCost;
+                localCost = baseCost;
                 foreach (ulong m in h.ReadListAddrs(h.ReadAddr(ec, "_localModifiers")))
                 {
                     int amount = h.ReadInt(m, "<Amount>k__BackingField");
                     int mtype = h.ReadInt(m, "<Type>k__BackingField");
                     bool reduceOnly = h.ReadBool(m, "<IsReduceOnly>k__BackingField");
-                    c = mtype switch
+                    localCost = mtype switch
                     {
-                        1 => reduceOnly ? Math.Min(c, amount) : amount,          // Absolute
-                        2 => reduceOnly ? Math.Min(c, c + amount) : c + amount,  // Relative
-                        _ => c,
+                        1 => reduceOnly ? Math.Min(localCost, amount) : amount,          // Absolute
+                        2 => reduceOnly ? Math.Min(localCost, localCost + amount) : localCost + amount,  // Relative
+                        _ => localCost,
                     };
                 }
-                currentCost = Math.Max(0, c); // 全局 hook 无缓存字段，略（见报告）
             }
         }
         else
         {
             cost = catalogHit ? cat.CanonicalCost : 0;
-            currentCost = cost;
         }
 
         // 伤害/格挡：_dynamicVars._vars["Damage"/"Block"] 的 decimal。
@@ -594,7 +594,53 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
             }
         }
 
-        bool playable = currentCost <= energy && !keywords.Contains("unplayable") && phase == 3;
+        // 费用（全局 hook）：Corruption/Free*/Tangled/BrilliantScarf/VoidForm 等运行时修正。
+        // 读不到必需状态时 CostVerified=false，Playable 一律 false（fail-closed，见第 8 条）。
+        bool costVerified = true;
+        int currentCost;
+        if (costsX)
+        {
+            currentCost = energy; // X 卡 GetAmountToSpend = 当前能量
+        }
+        else if (ecRead && baseCost < 0)
+        {
+            currentCost = baseCost; // 负基础费原样返回（§4.3）
+        }
+        else if (!ecRead)
+        {
+            currentCost = cost;
+            costVerified = false;
+        }
+        else
+        {
+            ulong ownerPlayer = h.ReadAddr(cardAddr, "_owner");
+            ulong ownerCreature = ownerPlayer != 0
+                ? h.ReadAddr(ownerPlayer, "<Creature>k__BackingField")
+                : 0;
+            ulong affliction = h.ReadAddr(cardAddr, "<Affliction>k__BackingField");
+            bool entangled = affliction != 0 && ShortTypeName(h.TypeOf(affliction)) == "Entangled";
+            // ChoLimbs/Coda 的减费依赖 MelodyCmd 本回合历史（桥读不到）→ 只对这两张牌 fail-closed。
+            if (typeShort is "ChoLimbs" or "Coda" && localCost > 0)
+                costVerified = false;
+            else
+                costVerified = ApplyCostHooks(costHooks,
+                    new CardCostContext(ownerPlayer, ownerCreature, ct,
+                        keywords.Contains("ethereal"), entangled),
+                    localCost, out localCost);
+            currentCost = Math.Max(0, localCost);
+        }
+
+        string? playableReason = null;
+        if (keywords.Contains("unplayable"))
+            playableReason = "unplayable_keyword";
+        else if (!costVerified)
+            playableReason = "cost_unverified";
+        else if (currentCost > energy)
+            playableReason = "not_enough_energy";
+        else if (phase != 3)
+            playableReason = "turn_phase";
+
+        bool playable = playableReason is null;
 
         string? transforms = null;
         ulong tAddr = h.ReadAddr(cardAddr, "_transformIntoAfterPlay");
@@ -617,7 +663,9 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
             Block = block,
             Upgraded = upgraded,
             Keywords = keywords,
+            CostVerified = costVerified,
             Playable = playable,
+            PlayableReason = playableReason,
             TransformsInto = transforms,
         };
     }

@@ -25,6 +25,10 @@ public sealed record CombatSnapshot
     public List<CardSnapshot> Hand { get; init; } = new();
     public List<EnemySnapshot> Enemies { get; init; } = new();
     public PileSnapshot Piles { get; init; } = new();
+    /// <summary>当前是否处于瞄准态（GlobalUi.TargetManager._targetMode != 0，指向牌/药水等待目标）。</summary>
+    public bool Targeting { get; init; }
+    /// <summary>false=瞄准态读取链断（不在 NRun/GlobalUi 或 TargetManager 未挂）；此时不要用 <see cref="Targeting"/> 判断。</summary>
+    public bool TargetingKnown { get; init; }
 }
 
 public sealed record PlayerSnapshot
@@ -67,7 +71,13 @@ public sealed record CardSnapshot
     public int Block { get; init; }
     public bool Upgraded { get; init; }
     public List<string> Keywords { get; init; } = new();
+    /// <summary>true=当前费用已按游戏完整规则重放（_base→本地修正→全局 hook）；
+    /// false 时 <see cref="CurrentCost"/> 只是下界，不要据此给出"可打出"。</summary>
+    public bool CostVerified { get; init; }
     public bool Playable { get; init; }
+    /// <summary>不可打出的可判别原因：unplayable_keyword | cost_unverified | not_enough_energy | turn_phase；
+    /// 可打出时为 null。</summary>
+    public string? PlayableReason { get; init; }
     /// <summary>打出后变形目标卡 id（_transformIntoAfterPlay），无则 null。</summary>
     public string? TransformsInto { get; init; }
 }
