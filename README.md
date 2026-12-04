@@ -230,7 +230,8 @@ POST /api/action/pick-card-reward      {"index":1}
 `/api/run` 常驻 `potionSlots`（槽位 id + 坐标；popup 打开时附带 Use/Discard 按钮坐标）。
 动作 `potion:use:<slot>` / `potion:discard:<slot>`：点槽位 → 等 popup → 点按钮 → 轮询药水数减少。
 需要瞄准的药水（`AnyEnemy`/`TargetedNoCreature`/可投掷友方）会自动进入瞄准并点目标：
-`{"id":"potion:use:0","target":"0"}` 指定敌人槽位，缺省取第一个有坐标的存活敌人；`run.targeting` 暴露瞄准态。
+`{"id":"potion:use:0","target":"0"}` 指定敌人槽位（也接受 `enemy:<uid>`，桥内解析成槽位），
+缺省取第一个有坐标的存活敌人；`run.targeting` 暴露瞄准态，observe 的 `targets[].data.slot` 与槽位同源。
 
 ### 三选一遗物 / 终局（P4）
 
@@ -352,7 +353,7 @@ GameBridge/
 - API 契约：[docs/bridge-state-api.md](docs/bridge-state-api.md)
 - 阶段与待办：[docs/handoff-fullrun-api.md](docs/handoff-fullrun-api.md)
 - **二次开发指南：[agent.md](agent.md)**（架构、代码地图、新增一屏步骤、已知坑）
-- 测试：`tools/SeqTest`（285 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
+- 测试：`tools/SeqTest`（289 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
 
 ## 运行日志
 

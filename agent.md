@@ -26,14 +26,14 @@ $env:DOTNET_CLI_HOME='D:\makemod\sthes2\.dotnet_home'
 $env:NUGET_PACKAGES='D:\makemod\sthes2\.nuget\packages'
 dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
 
-# 单测（当前 285 断言）
+# 单测（当前 289 断言）
 dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
 
 # 一次性 CLI（stdout 只有 JSON）
 dotnet exec 'D:\makemod\sthes2\tools\GameBridge\bin\Release\net10.0-windows\GameBridge.dll' run
 dotnet exec ...GameBridge.dll observe
 dotnet exec ...GameBridge.dll act card_select:3
-dotnet exec ...GameBridge.dll act potion:use:0 0      # 第二个参数 = 敌人槽位
+dotnet exec ...GameBridge.dll act potion:use:0 0      # 第二个参数 = 敌人槽位（也接受 enemy:<uid>）
 
 # HTTP 服务（默认 5587）
 dotnet exec ...GameBridge.dll serve
@@ -143,7 +143,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 ## 8. 测试
 
 - `SeqTest` 启动假 `BridgeServer` + `FakeRunReader`，通过真实 HTTP 路径断言；
-  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 285）。
+  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 289）。
 - 单测不碰游戏，不验证真实坐标/UI；**UI 相关必须活体验证**。
 - 活体验证建议顺序：`observe` 看 phase → `act` → `run` 读状态 → 日志看 `[input]` 点击坐标。
 
@@ -203,6 +203,9 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
     排查看 `characterManagedHandles`（堆扫描命中）vs `characterButtonHandles`（NativePtr 映射成功）。
     卡牌奖励替代按钮同理：`_extraOptions[i]` ↔ `_rewardAlternativesContainer` 第 i 个子节点，
     坐标读不到就**不输出**该动作（fail-closed）；REROLL 原地刷新要靠"选项 id 换批"判定成功。
+21. **药水 target 不能只认整数槽位**：`potion:use:<slot>` 旧实现把 `int.TryParse` 失败的 target 静默变成 null，
+    结果 `enemy:<uid>` 永远命中第一个存活敌人。现在 target 接受整数槽位或 `enemy:<uid>`（桥内按当前快照解析），
+    映射依据是 observe `targets[].data.slot`；非法字符串直接 `bad potion target`，不再静默退化。
 
 ## 10. 文档索引
 

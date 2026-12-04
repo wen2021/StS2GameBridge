@@ -608,6 +608,8 @@ public static class ObserveView
                 Label = e.Id,
                 Data = new Dictionary<string, object?>
                 {
+                    // 敌人槽位：potion:use:<slot> 的 target 与 enemy:<uid> 之间的唯一映射依据。
+                    ["slot"] = e.Slot,
                     ["hp"] = e.Hp,
                     ["maxHp"] = e.MaxHp,
                     ["block"] = e.Block,

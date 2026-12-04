@@ -26,7 +26,7 @@ $env:GAMEBRIDGE_LOG='D:\makemod\sthes2\tools\GameBridge\gamebridge.log'   # 可�
 
 # 构建
 dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
-# 断言（285 条，不碰游戏）
+# 断言（289 条，不碰游戏）
 dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
 
 # 单次 CLI（必须用 dotnet exec，别用 apphost exe）
@@ -78,7 +78,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 
 | 路径 | 用途 |
 | --- | --- |
-| `tools/SeqTest/` | 285 条断言（假读器 + 真 HTTP 路径 + observe 就绪守卫） |
+| `tools/SeqTest/` | 289 条断言（假读器 + 真 HTTP 路径 + observe 就绪守卫） |
 | `tools/NativeProbe/` | 原生节点树勘察探针 |
 | `tools/CardCatalogCheck/` | 卡目录编译自检 |
 | `sthes2/docs/full-decomp/`、`docs/dc/` | 反编译参考（3899 文件；根目录 `decomp/` 是过期 0.113.1，别用） |
@@ -96,7 +96,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
   新增 `characters` / `card_reward_ui` 两张表（键名已按 PCK 实表核对，待随第 10–11 条实机复验）。
 - 手牌选择态（`hand_select`）：改为按 uid 点 holder 命中区 + `_selectedCards` 回读校验，补了事件房内嵌战斗入口与
   `select:cancel`。**holder 点击与取消入口尚未实机跑过滤型选牌**（需要一张能触发从手牌选牌的牌）。
-- 测试：**285 断言全绿**；构建 0 错误（3 条既有可空性警告）。
+- 测试：**289 断言全绿**；构建 0 错误（2 条既有可空性警告）。
 - 输入通道：只有 `SendInput` 一条，发送前 `EnsureForeground`（切不到前台就拒绝，细节见 `bridge-state-api.md §25`）。
   2026-11-29 实机证明游戏窗口非前台时 Godot 忽略 `PostMessage` 投递的键盘消息，后台通道与自动回退已整体移除，
   `--input` / `inputprobe` 参数不存在。手牌 holder 几何中心落在虚拟屏下沿之外、导致 `hand_select` 点空的问题
@@ -119,6 +119,9 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
   选中 id 从 `_selectedButton._character` 直读；observe `label`/`data.name` 用 `characters` 表本地化名；
   `/api/text` 新增 `table=characters` / `card_reward_ui`；诊断拆成 `characterManagedHandles` + `characterButtonHandles`。
   **需实机复验（含双人/失败重开路径）**。
+- 实战反馈第 12 条（2026-12-04）：observe `targets[].data` 新增 `slot`；`potion:use:*` 的 `target`
+  支持 `enemy:<uid>`（桥内按快照解析成槽位，找不到给 `target_not_found`，非法字符串给 `bad potion target`，
+  不再静默退化成"第一个存活敌人"）。**需实机复验多敌人指向药水**。
 - 定位层重构 + 快速模式商店（2026-11-29）：敌人锚点改为托管字段优先（`Bounds`→`%CenterPos`→子树 `Hitbox`→原点），
   多敌/螃蟹 boss 不再依赖 `child[0]`/直接子节点假设；敌人 payload 增 `screenSource/nodeMapped/positionError`，
   新增 `GET /api/diagnose`。Blitz 商店读 `_blitzEntries` + `%BlitzSlots`，暴露 `isBlitz/choicesRemaining`。
@@ -137,7 +140,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
   `Playable` 改为 fail-closed；`CombatSnapshot` 新增 `targeting/targetingKnown`；`play` 选牌后未进瞄准态即返回
   `card_unplayable` 且不再空点敌人。**需实机复验 Tangled 加费局面与"牌面费用=桥费用"**。
 - 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
-- Git：HEAD = `009f4b4`（第 9 条已提交）；工作区含第 10–11 条与第 9 条文档的未提交改动。
+- Git：HEAD = `b4a0b85`（第 9–11 条与文档已提交）；工作区含第 12 条未提交改动。
 
 ---
 
@@ -149,6 +152,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 | --- | --- | --- |
 | T15 | 实战反馈三项复验 | 幕末点 boss（应 `traveling`）、单人开局选角色（2s 内出真实角色 id + 中文名）、多人宝箱/地图投票等待语义 |
 | T16 | 第 10–11 条复验 | 卡牌奖励 `skip` / `card_alt:<index>`（REROLL 原地刷新）实际生效；角色屏真实 id + 中文名（含"失败后重开"路径、`characterManagedHandles` 诊断） |
+| T17 | 第 12 条复验 | 多敌人战斗用指向性药水指定第二个敌人：`targets[].data.slot` 与 `potion:use` 槽位一致，效果落在指定敌人；`enemy:<uid>` target 可选路径 |
 | T11 | 牌堆内容活体验证 | `/api/piles` 已实现，等下一场战斗核对逐张内容 |
 | T5 | 只读视图补全 | `deck_view` / `card_pile` / `simple_cards_view` 输出牌列表 + 关闭动作 |
 | T13 | 本地化文本 | ✅ **卡牌已落地**：`GET /api/card-text` + CLI `cardtext`（PCK 离线提表 + 实例变量替换 + 进程内缓存）。✅ **通用 key 查询已落地**：`GET /api/text`（任意表任意 key，含遗物/药水/能力/事件/角色 `characters`/奖励按钮 `card_reward_ui`）。剩余：给遗物/药水补"实例数值变量"（目前查得到模板，数值型描述会 `textPartial=true`） |
@@ -194,7 +198,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 ### 6.2 开发纪律
 
 1. 改任何 payload 字段 → 立刻同步 `docs/bridge-state-api.md` + `README.md` + 断言，否则调用方和文档一起烂。
-2. 每次改动后必须跑：构建 + `SeqTest` 285 断言，全绿才算完成。
+2. 每次改动后必须跑：构建 + `SeqTest` 289 断言，全绿才算完成。
 3. 单测覆盖不到 UI/坐标，**涉及坐标的改动必须活体验证**（`observe` → `act` → `run` → 看日志 `[input]` 的真实点击坐标）。
 4. 新增一屏严格按 `agent.md §7` 的八步走，别自创流程。
 5. 先重读、不预测：每个动作前后都以真实快照为准，成功标准是"观测到状态变化"，不是"点了就当成功"。

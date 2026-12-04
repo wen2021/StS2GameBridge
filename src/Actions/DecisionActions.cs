@@ -35,7 +35,8 @@ public sealed class DecisionActions
         _localize = localize;
     }
 
-    /// <summary>执行一个语义动作；target 仅 play:* 用（enemy:&lt;uid&gt; / none / 省略=first）。</summary>
+    /// <summary>执行一个语义动作；target 用于 play:*（enemy:&lt;uid&gt; / none / 省略=first）
+    /// 与 potion:use:*（敌人槽位 / enemy:&lt;uid&gt; / none）。</summary>
     public ActionOutcome Act(string id, string? target) => Act(id, target, version: null);
 
     /// <summary>
@@ -252,8 +253,8 @@ public sealed class DecisionActions
         return _screens.GameOverAction(verb);
     }
 
-    /// <summary>potion:use:&lt;slot&gt; [target=敌人槽位] 喝药；potion:discard:&lt;slot&gt; 丢药。</summary>
-    private ActionOutcome ActPotion(string id, string target)
+    /// <summary>potion:use:&lt;slot&gt; [target=敌人槽位 / enemy:&lt;uid&gt;] 喝药；potion:discard:&lt;slot&gt; 丢药。</summary>
+    private ActionOutcome ActPotion(string id, string? target)
     {
         if (_screens is null)
             return ActionOutcome.Fail("screen actions not configured");
@@ -261,7 +262,31 @@ public sealed class DecisionActions
         string[] parts = id.Split(':');
         if (parts.Length != 3 || !int.TryParse(parts[2], out int slot))
             return ActionOutcome.Fail($"bad potion id: {id} (expected potion:use:<slot> | potion:discard:<slot>)");
-        int? targetSlot = int.TryParse(target, out int t) ? t : null;
+
+        int? targetSlot = null;
+        if (!string.IsNullOrWhiteSpace(target) && target != "none")
+        {
+            if (int.TryParse(target, out int t))
+            {
+                targetSlot = t;
+            }
+            else if (target.StartsWith("enemy:", StringComparison.Ordinal))
+            {
+                if (!ulong.TryParse(target.AsSpan(6), out ulong uid))
+                    return ActionOutcome.Fail($"bad target id: {target}");
+                CombatSnapshot snap = _state.Read();
+                if (!snap.Ok)
+                    return ActionOutcome.Fail($"state read failed: {snap.Error}", "failed", Codes.StateReadFailed);
+                EnemySnapshot? enemy = snap.Enemies.FirstOrDefault(e => e.Uid == uid && e.Alive);
+                if (enemy is null)
+                    return ActionOutcome.Fail($"target enemy {uid} not alive", "failed", Codes.TargetNotFound);
+                targetSlot = enemy.Slot;
+            }
+            else
+            {
+                return ActionOutcome.Fail($"bad potion target: {target} (expected <slot> | enemy:<uid> | none)");
+            }
+        }
         return parts[1] switch
         {
             "use" => _screens.UsePotion(slot, targetSlot),

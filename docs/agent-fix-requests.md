@@ -11,7 +11,7 @@
   第 10–11 条已实现（2026-12-04：卡牌奖励 `alternatives` + `skip`/`card_alt:<i>` + 本地化文案；
   角色真实 id + `characters` 表本地化名 + 诊断拆分 `characterManagedHandles`/`characterButtonHandles`）。
   以上均需实机复验。
-- 第 12 条为 2026-12-04 新增需求，未实现。
+- 第 12 条已实现（2026-12-04：observe `targets[].data.slot` + `potion:use:*` 的 `target` 支持 `enemy:<uid>`）。
 
 ---
 
@@ -590,7 +590,7 @@ play:<uid> → failed（verify failed: card still in hand, energy unchanged, tar
 
 ---
 
-## 12. observe 的敌人目标缺槽位，指向性药水无法指定目标（P2）
+## 12. observe 的敌人目标缺槽位，指向性药水无法指定目标（P2，已实现）
 
 ### 现象
 
@@ -618,9 +618,15 @@ play:<uid> → failed（verify failed: card still in hand, energy unchanged, tar
 - 多敌人战斗：指定第二个敌人使用指向性药水，效果确实落在该敌人上；
 - targets 里每个敌人都有 `slot`，且与 `potion:use` 的 target 槽位一致。
 
-### 实现说明
+### 实现说明（2026-12-04）
 
-（待实现）
+- observe `targets[].data` 新增 `slot`（`EnemySnapshot.Slot`），与 `/api/state` 的 `enemies[].slot` 同源。
+- `potion:use:<slot>` 的 `target` 仍接受整数槽位；新增 `enemy:<uid>` 解析——从当前战斗快照按 uid
+  找存活敌人再取其 `slot`，找不到返回 `target_not_found`，状态读失败返回 `state_read_failed`；
+  其他字符串返回 `bad potion target`（不再静默退化成"第一个存活敌人"）。
+- 该项为可选实现（agent 侧已有 `potionTarget()` 用 `targets[].data.slot` 自行换算），两者可同时工作。
+  修改要求第 3 条（observe 直接输出 `potion:use` 选项）未做：agent 侧已自行合成并去重。
+- 待办：仍缺"多敌人用指向药水命中指定目标"的实机复验。
 
 ---
 

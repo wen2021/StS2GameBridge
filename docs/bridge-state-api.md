@@ -365,8 +365,8 @@ GameBridge pick-card-reward <i>  # POST /api/action/pick-card-reward
 }
 ```
 
-- `targets[].data` 另含 `hp/maxHp/block/powers/intent/intentValue/intentHits/intentTotal`；
-  `intentValue/intentHits/intentTotal` 为 **null 表示未知**，不要当 0 用。
+- `targets[].data` 另含 `slot/hp/maxHp/block/powers/intent/intentValue/intentHits/intentTotal`；
+  `slot` 是敌人槽位（`potion:use:<slot>` 的 target 即取它）；`intentValue/intentHits/intentTotal` 为 **null 表示未知**，不要当 0 用。
 - 顶层 `allies` 在 `combat` 与 `waiting`（`not_my_turn` / `waiting_other_players` / `player_dead`）下都输出，
   字段与 `/api/state` 的 `allies` 同源；单人局/非战斗为 `[]`（字段不省略）。
 - 逐张牌堆内容不在 observe 里，用 `GET /api/piles`（只在需要算抽牌概率时调）。
@@ -796,10 +796,13 @@ POST /api/act {"id":"endturn"}
 - 动作：
   - `{"id":"potion:discard:1"}` 点槽位 → 等 popup → 点 Discard → 轮询药水数减少。
   - `{"id":"potion:use:0"}` 同上但点 Use；需要目标的药水（`AnyEnemy`/`TargetedNoCreature`/可投掷友方）
-    会进入瞄准态，随后自动点目标：`{"id":"potion:use:0","target":"0"}` 指定敌人槽位，缺省取第一个有坐标的存活敌人。
+    会进入瞄准态，随后自动点目标：`{"id":"potion:use:0","target":"0"}` 指定敌人槽位，
+    `target` 也可直接给 `enemy:<uid>`（桥内按当前快照解析成槽位，映射依据是 observe `targets[].data.slot`），
+    缺省取第一个有坐标的存活敌人。
   - 瞄准判定：`popup 关闭` 或 `NTargetManager._targetMode != 0`（`run.targeting`）；`Self` / 无目标药水直接结算。
   - 拒绝：`potion slot N is empty or not found` / `no clickable coordinate` / `potion popup did not open` /
-    `potion is targeting but no enemy coordinate is available` / `bad potion verb`。
+    `potion is targeting but no enemy coordinate is available` / `bad potion verb` /
+    `bad potion target` / `target enemy <uid> not alive`（code=`target_not_found`）。
 - 实测（战斗内）：`potion:discard:1` 丢 EXPLOSIVE_AMPOULE → `potion:use:0` 喝 SWIFT_POTION
   （腰带清空、手牌 3、抽牌堆 20→17）；`potion:use:1 0` 火焰药水 → 目标 BYGONE_EFFIGY 127→107（20 伤害）。
 
@@ -872,7 +875,7 @@ POST /api/act {"id":"endturn"}
 | combat | `not your turn`、`card <uid> not in hand`、`target enemy is dead` |
 | 事件/商店/休息/宝箱 | `option is locked`、`item is sold out`、`not enough gold`、`shop is closed (send shop:open)` |
 | 选卡 | `preview state`、`selection is already full (max=N)`、`bundle N out of range` |
-| 药水 | `potion slot N is empty or not found`、`potion popup did not open`、`potion is targeting but no enemy coordinate is available` |
+| 药水 | `potion slot N is empty or not found`、`potion popup did not open`、`potion is targeting but no enemy coordinate is available`、`bad potion target`、`target enemy <uid> not alive` |
 | 遗物/终局 | `relic N out of range`、`skip button coordinate unavailable`、`game_over verb 'X' is not available` |
 
 **坐标与输入**：坐标一律为**窗口客户区**像素（虚拟 1920×1080 按客户区比例换算）；
