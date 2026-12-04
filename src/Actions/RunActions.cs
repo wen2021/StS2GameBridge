@@ -125,6 +125,74 @@ public sealed class RunActions
         };
     }
 
+    /// <summary>卡牌奖励屏：点 SKIP 替代按钮（跳过本次卡牌奖励，卡组不变）。</summary>
+    public ActionOutcome SkipCardReward()
+    {
+        RunSnapshot before = _reader.ReadRun();
+        if (!before.Ok)
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
+        if (before.Screen != "card_reward")
+            return Fail($"not on card_reward screen (screen={before.Screen})", Codes.NotOnScreen);
+
+        CardRewardAlternativeInfo? skip = before.CardReward?.Alternatives
+            .FirstOrDefault(a => string.Equals(a.OptionId, "Skip", StringComparison.OrdinalIgnoreCase));
+        if (skip is null)
+            return Fail("skip alternative is not available on this card reward");
+        if (skip.Screen is null)
+            return Fail("skip alternative has no clickable coordinate", null, "not_ready");
+
+        ScreenPoint at = skip.Screen;
+        _input.Click(at.X, at.Y);
+
+        RunSnapshot after = WaitForChange(before, Expected.CardRewardTaken, 2500, out bool applied);
+        return new ActionOutcome
+        {
+            Ok = applied,
+            Status = applied ? "skipped" : "applied_but_unverified",
+            ClickedAt = at,
+            ScreenBefore = before.Screen,
+            ScreenAfter = after.Ok ? after.Screen : null,
+            Reason = applied ? null : $"declared transition '{Expected.CardRewardTaken.Name}' not observed after click",
+            RetryAfterMs = applied ? null : 150,
+            SnapshotAfter = after,
+            InputSent = true,
+        };
+    }
+
+    /// <summary>卡牌奖励屏：点第 index 个非卡牌替代按钮（重掷 / 献祭…，index 来自 observe 的 card_alt:&lt;index&gt;）。</summary>
+    public ActionOutcome PickCardAlternative(int index)
+    {
+        RunSnapshot before = _reader.ReadRun();
+        if (!before.Ok)
+            return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
+        if (before.Screen != "card_reward")
+            return Fail($"not on card_reward screen (screen={before.Screen})", Codes.NotOnScreen);
+
+        CardRewardPayload? payload = before.CardReward;
+        CardRewardAlternativeInfo? alt = payload?.Alternatives.FirstOrDefault(a => a.Index == index);
+        if (alt is null)
+            return Fail($"card alternative {index} out of range (count={payload?.Alternatives.Count ?? 0})");
+        if (alt.Screen is null)
+            return Fail($"card alternative {index} ({alt.OptionId}) has no clickable coordinate");
+
+        ScreenPoint at = alt.Screen;
+        _input.Click(at.X, at.Y);
+
+        RunSnapshot after = WaitForChange(before, Expected.CardRewardTaken, 2500, out bool applied);
+        return new ActionOutcome
+        {
+            Ok = applied,
+            Status = applied ? "selected" : "applied_but_unverified",
+            ClickedAt = at,
+            ScreenBefore = before.Screen,
+            ScreenAfter = after.Ok ? after.Screen : null,
+            Reason = applied ? null : $"declared transition '{Expected.CardRewardTaken.Name}' not observed after click",
+            RetryAfterMs = applied ? null : 150,
+            SnapshotAfter = after,
+            InputSent = true,
+        };
+    }
+
     /// <summary>轮询重读，直到观测到该动作**声明**的转换（不再用"任何差异"。</summary>
     private RunSnapshot WaitForChange(RunSnapshot before, Transition expected, int timeoutMs, out bool applied)
     {

@@ -23,7 +23,7 @@
 | `POST /api/action/play-sequence` | 批量顺序出牌 | 执行 |
 | `POST /api/action/*` | 旧版单步动作（pick-reward / skip-rewards / ...） | 执行 |
 | `GET /api/card-text` | 按需查卡牌 title/description（含变量替换） | 辅助 |
-| `GET /api/text` | 按需按 loc key 查任意表文本（遗物/药水/能力/事件/卡牌） | 辅助 |
+| `GET /api/text` | 按需按 loc key 查任意表文本（遗物/药水/能力/事件/角色/奖励按钮/卡牌） | 辅助 |
 
 **屏 → 契约**
 
@@ -33,7 +33,7 @@
 | `combat`（选择态） | `handSelect` | `hand_select` | `select:<uid>` / `select:slot:<N>` / `select:confirm` / `select:cancel` |
 | `map` | `map` | `map_choice` | `map:<col>,<row>` |
 | `rewards` | `rewards` | `reward_choice` | `reward:<type>:<i>` / `skip` |
-| `card_reward` | `cardReward` | `card_choice` | `card:<i>` |
+| `card_reward` | `cardReward` | `card_choice` | `card:<i>` / `card_alt:<i>` / `skip` |
 | `card_select` | `cardSelect`（网格 / bundles） | `card_choice` | `card_select:<i>` / `confirm` / `cancel` / `skip` |
 | `relic_select` | `relicSelect` | `relic_choice` | `relic:<i>` / `relic:skip` |
 | `event` / `event_combat` | `event` | `event_choice` | `event:<i>` |
@@ -56,6 +56,10 @@
   "playerTurn": true,
   "player": { "hp": 79, "maxHp": 80, "block": 0, "energy": 2, "maxEnergy": 3,
               "powers": [ { "id": "shrink", "amount": 2 } ] },
+  "allies": [                    // 多人局队友（不含本地玩家与宠物）；单人/非战斗为 []，字段始终存在
+    { "netId": 1002, "combatId": 2, "character": "IRONCLAD", "hp": 42, "maxHp": 75,
+      "block": 6, "alive": true, "powers": [ { "id": "strength", "amount": 2 } ] }
+  ],
   "hand": [
     {
       "slot": 0,                  // 当前手牌序号 = 数字键 1..9,0 的映射（slot0→键1）
@@ -95,7 +99,9 @@
 }
 ```
 
-- 不在战斗时 `inCombat:false`，hand/enemies 为空数组，其余字段尽力而为。
+- 不在战斗时 `inCombat:false`，hand/enemies/allies 为空数组，其余字段尽力而为。
+- `allies` 是**队友**（多人局 `_allies` 中排除本地 Creature 与宠物）：顺序 = `_allies` 顺序，
+  死亡队友仍保留（`alive:false`，与 enemies 一致）；`playerCount` 语义不变（仍是 `_allies` 数量）。
 - `intent.value` / `intent.hits` 为 **null 表示未知**（伤害/次数来自动态委托闭包，读不到时不再给 0/1）。
 - `screen` 坐标来源优先级（2026-11-29 修正）：`NCreature.<Visuals>` → `<VfxSpawnPosition>`（%CenterPos，身体中心）
   → 子树 Hitbox 中心 → NCreature 原点；老算法 `TryGetCenter` 仅作最后兜底。
@@ -251,6 +257,8 @@ GameBridge pick-card-reward <i>  # POST /api/action/pick-card-reward
 ```
 
 选卡屏（`screen:"card_reward"`）：`cardReward.options[]` 带 `screen`（卡 holder 的 Hitbox 中心）。
+非卡牌选项（跳过/重掷/献祭…）在 `cardReward.alternatives[]`：`index` + 游戏 `optionId` + `screen`
+（`_rewardAlternativesContainer` 第 index 个子节点的客户区中心；读不到为 `null`）。`alternativeCount = alternatives.length`（旧字段保留）。
 
 实现要点（活体验证得出，别改回按序号对齐）：
 
@@ -304,6 +312,7 @@ GameBridge pick-card-reward <i>  # POST /api/action/pick-card-reward
   ],
   "also":    [ { "id": "skip", "kind": "skip", "label": "skipOrProceed" } ],
   "targets": [],
+  "allies": [],               // 多人队友（单人/非战斗为 []）；任何 phase 都稳定存在（含 waiting）
   "player": { "character": "IRONCLAD", "hp": 68, "maxHp": 80, "gold": 117,
               "relics": [ { "id": "BURNING_BLOOD", "stack": 1 } ], "potions": [],
               "deckCount": 11, "deck": [ { "id": "STRIKE_IRONCLAD", "upgraded": false } ] },
@@ -331,7 +340,7 @@ GameBridge pick-card-reward <i>  # POST /api/action/pick-card-reward
 |---|---|---|---|
 | `combat` | 我的回合，可出牌 | `play:<uid>`（+ `targets: enemy:<uid>`）、`also: endturn` | ✅ |
 | `reward_choice` | 奖励屏 | `reward:<type>:<index>`、`also: skip` | ✅ |
-| `card_choice` | 选卡屏（`card_reward` 走 `card:<i>`；`card_select` 走 `card_select:*`） | `card:<i>` / `card_select:<i>`、`also: confirm/cancel/skip` | ✅ P1/P4 |
+| `card_choice` | 选卡屏（`card_reward` 走 `card:<i>` + `card_alt:<i>`/`skip`；`card_select` 走 `card_select:*`） | `card:<i>` / `card_alt:<i>` / `skip` / `card_select:<i>`、`also: confirm/cancel/skip` | ✅ P1/P4 |
 | `waiting` | 过渡/敌回合/combat_post/加载 | 无 | ✅ 再读即可 |
 | `map_choice` | 地图 | `map:<col>,<row>` | ✅ |
 | `event_choice` | 事件选项（对白态→`waiting:event_dialogue`） | `event:<index>` | ✅ P3 |
@@ -341,7 +350,7 @@ GameBridge pick-card-reward <i>  # POST /api/action/pick-card-reward
 | `relic_choice` | 独立三选一遗物 | `relic:<i>`、`also: relic:skip` | ✅ P4 |
 | `game_over` | 局终（结局看 `run.end.win`） | `game_over:continue|view_run|main_menu` | ✅ P4 |
 | `menu` | 主菜单族（主菜单/子菜单/补丁说明/确认弹窗），层看 `menu.layer` | `menu:<button>` | ✅ P5 |
-| `character_select` | 角色选择屏（开局前的角色/难度） | `char:<index>`、`also: char:confirm｜char:back` | ✅ P5 |
+| `character_select` | 角色选择屏（开局前的角色/难度） | `char:<index>`（`data.id`=真实角色 id、`label/data.name`=中文名；随机按钮 `random=true`）、`also: char:confirm｜char:back` | ✅ P5 |
 | `unknown` | 异常 | 无 | 仅识别 |
 
 `waiting` 优先级最高（`flags.transition` 为真时任何屏幕结论都不可信）。
@@ -358,6 +367,8 @@ GameBridge pick-card-reward <i>  # POST /api/action/pick-card-reward
 
 - `targets[].data` 另含 `hp/maxHp/block/powers/intent/intentValue/intentHits/intentTotal`；
   `intentValue/intentHits/intentTotal` 为 **null 表示未知**，不要当 0 用。
+- 顶层 `allies` 在 `combat` 与 `waiting`（`not_my_turn` / `waiting_other_players` / `player_dead`）下都输出，
+  字段与 `/api/state` 的 `allies` 同源；单人局/非战斗为 `[]`（字段不省略）。
 - 逐张牌堆内容不在 observe 里，用 `GET /api/piles`（只在需要算抽牌概率时调）。
 
 ## 9. POST /api/act — 语义动作
@@ -408,7 +419,7 @@ POST /api/act {"id":"endturn"}
 
 ### 9.4 stateVersion（防"拿着旧选择乱点"）
 
-`/api/observe` 返回 `stateVersion`（屏幕/房间/轮次/奖励集/菜单层/选中角色/手牌 slot+uid 的 FNV 摘要，截到 53 位，
+`/api/observe` 返回 `stateVersion`（屏幕/房间/轮次/奖励集/菜单层/选中角色/手牌 slot+uid/敌人与队友 HP 的 FNV 摘要，截到 53 位，
 保证在 JS 安全整数范围内）。它**不单调**，只做相等比较。
 
 - **对外是字符串**（形如 `"0xbaa680afa8d7f"`）：53 位值用 JSON number 输出会被 JS 丢精度，回传后必然误判 stale。
@@ -894,16 +905,20 @@ POST /api/act {"id":"endturn"}
 
 ```jsonc
 // GET /api/observe —— 角色选择屏（menu:singleplayer → menu:standard 之后）
+// label/data.name = characters 表 <ID>.title 的本地化名；data.id = 真实模型 id（随机按钮 = RANDOM_CHARACTER）
 {
   "phase": "character_select",
   "interactive": true,
   "options": [
-    { "id": "char:0", "kind": "character", "label": "IRONCLAD",
-      "enabled": true, "data": { "id": "IRONCLAD", "locked": false, "selected": true, "random": false } },
-    { "id": "char:5", "kind": "character", "label": "FOOL",
-      "enabled": true, "data": { "id": "FOOL", "locked": true,  "selected": false, "random": false } },
-    { "id": "char:6", "kind": "character", "label": "RANDOM",
-      "enabled": true, "data": { "id": "", "locked": false, "selected": false, "random": true } }
+    { "id": "char:0", "kind": "character", "label": "铁甲战士",
+      "enabled": true, "data": { "index": 0, "id": "IRONCLAD", "name": "铁甲战士",
+                                 "locked": false, "selected": true, "random": false } },
+    { "id": "char:5", "kind": "character", "label": "愚者",
+      "enabled": true, "data": { "index": 5, "id": "FOOL", "name": "愚者",
+                                 "locked": true,  "selected": false, "random": false } },
+    { "id": "char:6", "kind": "character", "label": "随机",
+      "enabled": true, "data": { "index": 6, "id": "RANDOM_CHARACTER", "name": "随机",
+                                 "locked": false, "selected": false, "random": true } }
   ],
   "also": [ { "id": "char:confirm", "kind": "confirm", "label": "embark", "enabled": true },
             { "id": "char:back",    "kind": "back",    "label": "back" } ],
@@ -930,18 +945,26 @@ POST /api/act {"id":"endturn"}
 - 按钮可见性不是猜的：`continue/abandon/singleplayer` 按 `NMainMenu._readRunSaveResult != null`（= `SaveManager.HasRunSave`）互斥切换，
   这是游戏 `RefreshButtons` 自己用的判据；`dread` 的可见性与启用同源。
   `timeline` / `compendium` 的可见性由 Epoch 解锁进度决定，且与开局无关，**故意不暴露**。
-- 角色按钮顺序 = `NCharacterSelectScreen._charButtonContainer` 子节点顺序（= `ModelDb.AllCharacters` 顺序 + 末尾随机按钮），
-  角色 id / 锁定 / 选中 / 随机都从 `NCharacterSelectButton` 托管字段读，不靠顺序硬编码。
+- 角色按钮顺序 = `NCharacterSelectScreen._charButtonContainer` 子节点顺序（= `ModelDb.AllCharacters` 顺序 + 末尾随机按钮）。
+  托管实例可达时，角色 id / 锁定 / 选中 / 随机从 `NCharacterSelectButton` 字段读，不靠顺序硬编码；
+  选中 id 另从屏字段 `_selectedButton._character` 直读（随机按钮同样适用，id=`RANDOM_CHARACTER`）。
   堆里按精确类型名匹配不到按钮时退回**类型名后缀扫描**；原生容器读不到（未挂树）时按按钮屏幕位置排序兜底。
-  托管实例一个都搜不到（`characterButtonHandles==0`）时**不再依赖托管映射**：直接按 `_charButtonContainer`
-  的原生子节点生成 `char:0..N`（选中态用 `_selectedButton` 原生指针对比；角色名读不到就退化成 `char<i>`）。
+- 托管实例一个都搜不到（`characterManagedHandles==0`）时**不再依赖托管映射**：按 `_charButtonContainer`
+  原生子节点顺序补 id——前 N 个 = `ModelDb.AllCharacters` 固定顺序（`IRONCLAD`/`SILENT`/`REGENT`/`NECROBINDER`/`DEFECT`/`FOOL`，
+  该属性是计算属性、ClrMD 读不到，桥内镜像该顺序），`_randomCharacterButton` 对应节点标 `random=true`。
+  选中态用 `_selectedButton` 原生指针对比；**不再把 `char<i>` 当角色 id**（`data.index` 仍是位置）。
+- 角色选项 `label` / `data.name` = `characters` 表 `<ID>.title` 的本地化名称（如「铁甲战士」），`data.id` = 真实模型 id；
+  本地化数据不可用时 `label` 回落成模型 id。随机按钮的 id 是 `RANDOM_CHARACTER`、`label` 是它的本地化名（「随机」）。
 - 角色列表读不到但 `canConfirm=true` 且 Embark 坐标可读时：`observe` 仍返回 `phase=character_select`，
   `options=[]`、`also` 至少含 `char:confirm`（当前已选角色可直接开局），不再整屏 `waiting`。
 - 读不到角色的两种情况必须区分（否则调用方只会静默死等）：
   `waitingReason="character_select_loading"`（容器还没子节点，真的在加载）
   vs `waitingReason="character_select_unreadable"`（容器已有子节点却一个角色都没解析出来，`retryAfterMs=2000`，应止损上报）。
-  诊断字段在 `run.menu`：`characterContainerNative`（容器原生指针是否读到）、`characterButtonHandles`（堆里匹配到的按钮数）、
+  诊断字段在 `run.menu`：`characterContainerNative`（容器原生指针是否读到）、
+  `characterManagedHandles`（`FindInstances`/后缀扫描命中的托管实例数）、
+  `characterButtonHandles`（其中 NativePtr 映射成功数；旧字段名保留）、
   `characterContainerChildren`（容器原生子节点数）、`charactersUnreadable`。
+  `managedHandles>0 && buttonHandles==0` = 扫到了实例但 NativePtr 映射失败；两者都是 0 = 整堆没找到按钮。
 - 子菜单开合有滑入动画：动作成功判定只认"层转换已发生"（`Expected.MenuLayerIs` 等声明式转换），
   不等固定毫秒；未观察到目标层时返回 `applied_but_unverified` + `retryAfterMs`。
 
@@ -1053,13 +1076,16 @@ PCK 定位顺序：`--pck` → 运行中游戏的 exe 同目录 → 本机默认
 
 事件选项 key 形态：`<EventId>.pages.<PageId>.options.<OptionId>.title` / `.description`（如
 `BIG_FISH.pages.INITIAL.options.FISH.title`）；遗物/药水/能力是 `<ModelId>.title` / `.description`。
+角色在 `characters` 表：`<ID>.title` / `<ID>.description`（如 `IRONCLAD.title` = 铁甲战士；
+随机按钮 id 是 `RANDOM_CHARACTER`）。卡牌奖励替代按钮在 `card_reward_ui` 表：
+`OPTION_<OPTIONID大写>.name`（如 `OPTION_SKIP.name` = 跳过、`OPTION_REROLL.name` = 重掷）。
 
 ### 24.1 请求
 
 | 参数 | 说明 |
 |---|---|
 | `key` / `keys` | 必填，loc key；逗号分隔，两者可混用（同名参数保留全部值） |
-| `table` | `cards` / `relics` / `potions` / `powers` / `events` / `all`（默认 `all`，按此顺序先命中先返回） |
+| `table` | `cards` / `relics` / `potions` / `powers` / `events` / `characters` / `card_reward_ui` / `all`（默认 `all`，按此顺序先命中先返回） |
 | `lang` | 显式语言（`zhs`/`eng`…）；缺省用活体 `LocManager` 的当前语言 |
 | `raw` | `1`/`true` 保留 BBCode 标签与原始占位符 |
 | `vars` | 变量覆盖，格式同 §23（`Damage:12,Block=5`）。遗物/药水的数值型描述要它才 `found=true` |

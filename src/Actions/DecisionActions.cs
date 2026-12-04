@@ -4,8 +4,8 @@ namespace GameBridge;
 
 /// <summary>
 /// 决策层动作入口（POST /api/act）：只收语义 id，坐标/按钮/滚动/时序全部在执行层内部完成。
-/// id 规则见 <see cref="ObserveOption.Id"/>：play:&lt;uid&gt; / reward:&lt;type&gt;:&lt;index&gt; / card:&lt;i&gt; / enemy:&lt;uid&gt; /
-/// skip / endturn / menu:&lt;button&gt; / char:&lt;index&gt;|confirm|back。
+/// id 规则见 <see cref="ObserveOption.Id"/>：play:&lt;uid&gt; / reward:&lt;type&gt;:&lt;index&gt; / card:&lt;i&gt; /
+/// card_alt:&lt;i&gt; / enemy:&lt;uid&gt; / skip / endturn / menu:&lt;button&gt; / char:&lt;index&gt;|confirm|back。
 /// </summary>
 public sealed class DecisionActions
 {
@@ -15,6 +15,7 @@ public sealed class DecisionActions
     private readonly SequencePlayer _sequence;
     private readonly MapActions? _maps;
     private readonly ScreenActions? _screens;
+    private readonly Func<string, string, string?>? _localize;
 
     public DecisionActions(
         IRunStateReader run,
@@ -22,7 +23,8 @@ public sealed class DecisionActions
         RunActions rewards,
         SequencePlayer sequence,
         MapActions? maps = null,
-        ScreenActions? screens = null)
+        ScreenActions? screens = null,
+        Func<string, string, string?>? localize = null)
     {
         _run = run;
         _state = state;
@@ -30,6 +32,7 @@ public sealed class DecisionActions
         _sequence = sequence;
         _maps = maps;
         _screens = screens;
+        _localize = localize;
     }
 
     /// <summary>执行一个语义动作；target 仅 play:* 用（enemy:&lt;uid&gt; / none / 省略=first）。</summary>
@@ -68,7 +71,7 @@ public sealed class DecisionActions
                     Status = "stale_choice",
                     Reason = $"state version changed ({version} -> {ObserveView.StateVersionHex(currentVersion)}); re-read and choose again",
                     ScreenAfter = now.Ok ? now.Screen : null,
-                    State = now.Ok ? ObserveView.Build(now) : null,
+                    State = now.Ok ? ObserveView.Build(now, _localize) : null,
                 };
             }
         }
@@ -85,7 +88,7 @@ public sealed class DecisionActions
         if (after is null && outcome.InputSent)
             after = _run.ReadRun();
         if (after is { Ok: true })
-            outcome = outcome with { State = ObserveView.Build(after) };
+            outcome = outcome with { State = ObserveView.Build(after, _localize) };
 
         BridgeLog.Write($"[act] id={id} => ok={outcome.Ok} status={outcome.Status} "
                         + $"screen={outcome.ScreenBefore}->{outcome.ScreenAfter} clickedAt={outcome.ClickedAt} reason={outcome.Reason}");
@@ -99,13 +102,26 @@ public sealed class DecisionActions
             return ActionOutcome.Fail("missing id");
 
         if (id == "skip")
-            return _rewards.SkipRewards();
+        {
+            // rewards = 跳过整套奖励；card_reward = 点 SKIP 替代按钮（只跳过本次选卡）。
+            RunSnapshot snap = _run.ReadRun();
+            return snap.Ok && snap.Screen == "card_reward"
+                ? _rewards.SkipCardReward()
+                : _rewards.SkipRewards();
+        }
 
         if (id == "endturn")
             return PlayOne(new SequenceStep { EndTurn = true }, "endturn");
 
         if (id.StartsWith("reward:", StringComparison.Ordinal))
             return ActReward(id);
+
+        if (id.StartsWith("card_alt:", StringComparison.Ordinal))
+        {
+            if (!int.TryParse(id.AsSpan("card_alt:".Length), out int altIndex))
+                return ActionOutcome.Fail($"bad card_alt id: {id} (expected card_alt:<index>)");
+            return _rewards.PickCardAlternative(altIndex);
+        }
 
         if (id.StartsWith("card:", StringComparison.Ordinal))
         {

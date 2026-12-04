@@ -33,6 +33,8 @@ public sealed record ObserveSnapshot
     public List<ObserveOption> Targets { get; init; } = new();
 
     public ObservePlayer? Player { get; init; }
+    /// <summary>多人局队友（单人/非战斗为 []）。放顶层：waiting 相位不带 combat 块时也要能看到队友状态。</summary>
+    public List<AllySnapshot> Allies { get; init; } = new();
     /// <summary>phase==combat 时的战斗数值（能量/回合/牌堆计数/自身 power），无坐标。</summary>
     public ObserveCombat? Combat { get; init; }
     public RunMeta? Run { get; init; }
@@ -151,9 +153,13 @@ public sealed record ObserveMenu
 /// <summary>把执行层快照（<see cref="RunSnapshot"/>）翻译成决策视图。零额外读取。</summary>
 public static class ObserveView
 {
-    public static ObserveSnapshot Build(RunSnapshot run)
+    /// <summary>
+    /// <paramref name="localize"/> = (table, key) → 本地化文本（读不到返回 null）。
+    /// 只用于短文本（角色名 / 卡牌奖励替代按钮名）；不传则回落到模型 id。
+    /// </summary>
+    public static ObserveSnapshot Build(RunSnapshot run, Func<string, string, string?>? localize = null)
     {
-        ObserveSnapshot snap = BuildPhase(run);
+        ObserveSnapshot snap = BuildPhase(run, localize);
         long? version = run.Ok ? Version(run) : null;
         return snap with
         {
@@ -162,6 +168,8 @@ public static class ObserveView
                           && (snap.Options.Any(o => o.Enabled) || snap.Also.Any(o => o.Enabled)),
             StateVersion = version is { } v ? StateVersionHex(v) : null,
             StateVersionNumber = version,
+            // 队友在任何相位都稳定输出（含 waiting/非战斗），单人局为空数组。
+            Allies = run.Combat?.Allies ?? new List<AllySnapshot>(),
         };
     }
 
@@ -187,7 +195,7 @@ public static class ObserveView
         return long.TryParse(s, out long dec) ? dec : null;
     }
 
-    private static ObserveSnapshot BuildPhase(RunSnapshot run)
+    private static ObserveSnapshot BuildPhase(RunSnapshot run, Func<string, string, string?>? localize)
     {
         if (!run.Ok)
         {
@@ -211,7 +219,7 @@ public static class ObserveView
             case "rewards":
                 return BuildRewards(run);
             case "card_reward":
-                return BuildCardChoice(run);
+                return BuildCardChoice(run, localize);
             case "card_select":
                 return BuildCardSelect(run);
             case "relic_select":
@@ -237,7 +245,7 @@ public static class ObserveView
             case "menu.modal":
                 return BuildMenu(run);
             case "menu.character_select":
-                return BuildCharacterSelect(run);
+                return BuildCharacterSelect(run, localize);
             case "pause":
                 return BuildPause(run);
             case "modal":
@@ -336,8 +344,9 @@ public static class ObserveView
         };
     }
 
-    /// <summary>角色选择屏：选项 id = char:&lt;index&gt;；also 里给 char:confirm / char:back。</summary>
-    private static ObserveSnapshot BuildCharacterSelect(RunSnapshot run)
+    /// <summary>角色选择屏：选项 id = char:&lt;index&gt;；also 里给 char:confirm / char:back。
+    /// label/data.name 用 characters 表 &lt;ID&gt;.title 的本地化名称；data.id 是真实模型 id。</summary>
+    private static ObserveSnapshot BuildCharacterSelect(RunSnapshot run, Func<string, string, string?>? localize)
     {
         MenuPayload? menu = run.Menu;
         if (menu is null)
@@ -390,15 +399,22 @@ public static class ObserveView
         var options = new List<ObserveOption>();
         foreach (MenuCharacterInfo c in menu.Characters)
         {
+            // 角色 id 来自模型（IRONCLAD / RANDOM_CHARACTER…），不是 char<i>；名称走 characters 表。
+            string? localized = c.Id.Length > 0 ? localize?.Invoke("characters", c.Id + ".title") : null;
+            string label = !string.IsNullOrEmpty(localized) ? localized
+                : c.Id.Length > 0 ? c.Id
+                : c.Random ? "random" : $"char{c.Index}";
             options.Add(new ObserveOption
             {
                 Id = $"char:{c.Index}",
                 Kind = "character",
-                Label = c.Id,
+                Label = label,
                 Enabled = !c.Locked && c.Screen is not null,
                 Data = new Dictionary<string, object?>
                 {
+                    ["index"] = c.Index,
                     ["id"] = c.Id,
+                    ["name"] = label,
                     ["locked"] = c.Locked,
                     ["selected"] = c.Selected,
                     ["random"] = c.Random,
@@ -431,6 +447,7 @@ public static class ObserveView
             parts.Add($"c:{c.Turn}/{c.Phase}/{c.InCombat}");
             parts.Add($"h:{string.Join(",", c.Hand.Select(x => $"{x.Slot}:{x.Uid}"))}");
             parts.Add($"e:{string.Join(",", c.Enemies.Select(x => $"{x.Uid}={x.Hp}"))}");
+            parts.Add($"a:{string.Join(",", c.Allies.Select(x => $"{x.NetId}={x.Hp}/{x.Block}"))}");
             parts.Add($"p:{c.Player?.Hp}/{c.Player?.Energy}/{c.Player?.Block}");
         }
         if (run.Combat is null)
@@ -438,7 +455,8 @@ public static class ObserveView
         if (run.Rewards is { } r)
             parts.Add($"r:{r.SetId}/{r.ButtonsLeft}/{r.Items.Count}");
         if (run.CardReward is { } cr)
-            parts.Add($"cr:{string.Join(",", cr.Options.Select(o => o.Id))}");
+            parts.Add($"cr:{string.Join(",", cr.Options.Select(o => o.Id))}"
+                      + $"/alt:{string.Join(",", cr.Alternatives.Select(a => a.OptionId))}");
         if (run.CardSelect is { } cs)
             parts.Add($"cs:{cs.SelectedCount}/{cs.PreviewActive}/{string.Join(",", cs.Cards.Select(x => x.Index))}");
         if (run.RelicSelect is { } rs)
@@ -1016,7 +1034,7 @@ public static class ObserveView
         return data;
     }
 
-    private static ObserveSnapshot BuildCardChoice(RunSnapshot run)
+    private static ObserveSnapshot BuildCardChoice(RunSnapshot run, Func<string, string, string?>? localize)
     {
         CardRewardPayload? payload = run.CardReward;
         var options = new List<ObserveOption>();
@@ -1036,6 +1054,29 @@ public static class ObserveView
                         ["upgraded"] = card.Upgraded,
                         // 有 uid 就能查含数值的完整描述（/api/card-text?uid=…）。
                         ["uid"] = card.Uid,
+                    },
+                });
+            }
+
+            // 非卡牌选项（跳过/重掷/献祭…）：坐标读不到就不输出（fail-closed，别给点不到的动作）。
+            foreach (CardRewardAlternativeInfo alt in payload.Alternatives)
+            {
+                if (alt.Screen is null)
+                    continue;
+                bool isSkip = string.Equals(alt.OptionId, "Skip", StringComparison.OrdinalIgnoreCase);
+                string locKey = "OPTION_" + alt.OptionId.ToUpperInvariant() + ".name";
+                string label = localize?.Invoke("card_reward_ui", locKey) is { Length: > 0 } text
+                    ? text
+                    : alt.OptionId;
+                options.Add(new ObserveOption
+                {
+                    Id = isSkip ? "skip" : $"card_alt:{alt.Index}",
+                    Kind = isSkip ? "skip" : "alternative",
+                    Label = label,
+                    Data = new Dictionary<string, object?>
+                    {
+                        ["optionId"] = alt.OptionId,
+                        ["index"] = alt.Index,
                     },
                 });
             }

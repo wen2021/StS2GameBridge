@@ -1,7 +1,7 @@
 # Agent 对接需求：GameBridge 待改造项
 
 面向对象：GameBridge 维护者。  
-来源：AIPlayStS2 自动对局 agent 实战 + 反编译核对（2026-11-28 更新）。  
+来源：AIPlayStS2 自动对局 agent 实战 + 反编译核对（2026-12-04 更新）。  
 上一版列的单人局 6 项（holder 定位校验、`/api/text`、`RunCardInfo.Uid`、`stateVersion` 字符串、
 `ActionOutcome.Code`、`hand_select` 事件房/取消、`clicked` 动词）**均已在代码中落地**，本文只保留仍缺的部分。
 当前唯一的大缺口是**多人（co-op）**：语义矩阵已在 `p0-coop-loc.md` §A 勘察完，但接口尚未实现。
@@ -55,19 +55,20 @@
 
 ## P0-C3 战斗内队友与队友目标
 
-**现状**
-- `CombatSnapshot` 只有本地 `Player` + `Enemies`；没有队友 creature。
-- `targets` 只产出 `enemy:<uid>`；给队友格挡/增益的牌与药水没有合法 target。
+**现状**（2026-12-04 更新）
+- ✅ `combat.allies[]` 已落地（`docs/agent-fix-requests.md` 第 9 条）：
+  `netId / combatId / character / hp / maxHp / block / powers / alive`（死亡保留 `alive=false`，无单独 `downed`）。
+  observe 顶层 `allies` 全相位输出，单人/非战斗为 `[]`。
+- ❌ `targets` 仍只产出 `enemy:<uid>`；给队友格挡/增益的牌与药水没有合法 target。
 
 **需求**
-- `combat.allies[]`：`netId / character / hp / maxHp / block / powers / alive / downed`。
 - `targets` 增加 `player:<netId>`（仅当当前动作允许指向队友时给出，别让 agent 乱试）。
 - `interactive` 仍以本地 `PlayerTurnPhase==3` 为准，但要把"等待其他玩家/同步中"识别成
   `waitingReason=waiting_other_players`，避免 agent 在自己回合外空点。
 
 **验收**
-- 队友受击后 `observe.combat.allies` 数值变化；
-- `play:<uid> target=player:<netId>` 能成功施加格挡/增益；非法目标返回 `target_not_found`。
+- ✅ 队友受击后 `observe.allies` 数值变化（已由单测覆盖，待双人局实机复验）；
+- ❌ `play:<uid> target=player:<netId>` 能成功施加格挡/增益；非法目标返回 `target_not_found`。
 
 **涉及文件**：`src/Contracts/CombatSnapshot.cs`、`src/Reading/ClrmdStateReader.Combat.cs`、`src/Actions/ObserveView.cs`。
 

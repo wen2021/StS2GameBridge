@@ -682,7 +682,8 @@ public sealed partial class ClrmdStateReader
         _ => "other",
     };
 
-    /// <summary>选卡屏（card_reward）：NCardRewardSelectionScreen._options + _cardRow 子节点坐标。</summary>
+    /// <summary>选卡屏（card_reward）：NCardRewardSelectionScreen._options + _cardRow 子节点坐标；
+    /// 非卡牌选项读 _extraOptions[i].OptionId + _rewardAlternativesContainer 第 i 个子节点坐标。</summary>
     private CardRewardPayload? ReadCardReward(ulong screen)
     {
         ClrReadHelper h = _helper!;
@@ -708,10 +709,33 @@ public sealed partial class ClrmdStateReader
             options.Add(info);
         }
 
+        // 替代按钮容器：子节点顺序 = _extraOptions 顺序（RefreshOptions 逐个 AddChild）。
+        List<ulong> altButtons = new();
+        ulong altContainer = h.ReadAddr(screen, "_rewardAlternativesContainer");
+        if (altContainer != 0 && _readNative is not null)
+        {
+            ulong nativeAlt = NativeUi.NativePtr(h, altContainer);
+            if (nativeAlt != 0)
+                altButtons = NativeUi.Children(nativeAlt, _readNative, 16);
+        }
+
+        var alternatives = new List<CardRewardAlternativeInfo>();
+        List<ulong> extraOptions = ReadSequence(h.ReadAddr(screen, "_extraOptions"));
+        for (int i = 0; i < extraOptions.Count; i++)
+        {
+            alternatives.Add(new CardRewardAlternativeInfo
+            {
+                Index = i,
+                OptionId = h.ReadStr(extraOptions[i], "<OptionId>k__BackingField") ?? "",
+                Screen = i < altButtons.Count ? TryNativeCenterOfNative(altButtons[i]) : null,
+            });
+        }
+
         return new CardRewardPayload
         {
             Options = options,
-            AlternativeCount = ReadSequence(h.ReadAddr(screen, "_extraOptions")).Count,
+            Alternatives = alternatives,
+            AlternativeCount = alternatives.Count,
         };
     }
 

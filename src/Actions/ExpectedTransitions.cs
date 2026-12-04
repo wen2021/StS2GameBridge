@@ -92,10 +92,13 @@ public static class Expected
         return aRewards.SetId != bRewards.SetId || aRewards.Items.Count < bRewards.Items.Count;
     });
 
-    /// <summary>选卡奖励被选中：选项减少，或离开该屏。</summary>
+    /// <summary>选卡奖励被选中/替代选项生效：离开该屏、进入选牌屏、选项减少，或选项换了一批
+    /// （REROLL 原地刷新时数量不变，只能靠 id 变化判定）。</summary>
     public static Transition CardRewardTaken => new("card_reward:taken", (b, a) =>
         a.Screen != b.Screen || Count(a.CardReward?.Options) < Count(b.CardReward?.Options)
-        || a.Screen == "card_select");
+        || a.Screen == "card_select"
+        || Join(a.CardReward?.Options.Select(o => o.Id))
+           != Join(b.CardReward?.Options.Select(o => o.Id)));
 
     // ---- 事件 / 商店 / 休息 / 宝箱 -------------------------------------------
 

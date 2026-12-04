@@ -26,7 +26,7 @@ $env:DOTNET_CLI_HOME='D:\makemod\sthes2\.dotnet_home'
 $env:NUGET_PACKAGES='D:\makemod\sthes2\.nuget\packages'
 dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
 
-# 单测（当前 255 断言）
+# 单测（当前 285 断言）
 dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
 
 # 一次性 CLI（stdout 只有 JSON）
@@ -118,11 +118,11 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 
 ## 6. 已支持屏幕（速查，详见 bridge-state-api §0）
 
-`combat`（出牌/结束回合/药水含瞄准）、`map`、`rewards`、`card_reward`、`card_select`（网格 + 整组 bundle）、
+`combat`（出牌/结束回合/药水含瞄准）、`map`、`rewards`、`card_reward`（含 `skip` / `card_alt:<i>` 替代项）、`card_select`（网格 + 整组 bundle）、
 `relic_select`、`event`（ancient + default）、`shop`、`rest`、`treasure`、`game_over`。
 
 只识别不输出内容：`deck_view` / `card_pile` / `simple_cards_view`。
-主菜单 / 角色选择 / 暂停 / 确认弹窗已完整支持（语义 button id，见 `docs/bridge-state-api.md` §22）。
+主菜单 / 角色选择（真实角色 id + `characters` 表中文名）/ 暂停 / 确认弹窗已完整支持（语义 button id，见 `docs/bridge-state-api.md` §22）。
 
 ## 7. 新增一屏的标准流程
 
@@ -143,7 +143,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 ## 8. 测试
 
 - `SeqTest` 启动假 `BridgeServer` + `FakeRunReader`，通过真实 HTTP 路径断言；
-  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 255）。
+  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 285）。
 - 单测不碰游戏，不验证真实坐标/UI；**UI 相关必须活体验证**。
 - 活体验证建议顺序：`observe` 看 phase → `act` → `run` 读状态 → 日志看 `[input]` 点击坐标。
 
@@ -192,6 +192,17 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 18. **`NChooseACardSelectionScreen` 不是网格选牌屏**：遗物/事件触发的"选择一张牌"没有 `_grid`/`_prefs`/`_selectedCards`，
     候选在 `_cards`（IReadOnlyList<CardModel>），坐标取 `_cardRow` 的原生子节点（顺序=卡序），
     点 holder 即选中并立刻关屏；跳过走 `_canSkip`/`_skipButton`。原来的 `_grid==0` 早退会返回空 payload。
+19. **`_allies` ≠ 队友**：`_allies` 含本地玩家与宠物/召唤物；队友 = `<Player>k__BackingField != null`
+    且 ≠ 本地 Creature（宠物 `<Player>==null` 必须排除）。单人局 `allies=[]` 也要输出、不要省略字段；
+    死亡队友保留 `alive=false`（与 enemies 一致）；`playerCount` 语义未改（仍是 `_allies` 数量）。
+    observe 的 `allies` 放**顶层**，`not_my_turn` / `waiting_other_players` 等 waiting 相位也要能看到。
+20. **角色按钮托管实例可能整堆扫不到，`ModelDb.AllCharacters` 也读不到**：`AllCharacters` 是计算属性（ClrMD 不能调用），
+    `_contentById` 只能给角色集合、给不出顺序。托管按钮可达时 id 从 `NCharacterSelectButton._character` 读；
+    不可达时按 `_charButtonContainer` 原生子节点顺序补 id（前 6 个镜像 `AllCharacters` 固定顺序，
+    `_randomCharacterButton` 对应节点标 `random=true`）；选中 id 一律从 `_selectedButton._character` 直读。
+    排查看 `characterManagedHandles`（堆扫描命中）vs `characterButtonHandles`（NativePtr 映射成功）。
+    卡牌奖励替代按钮同理：`_extraOptions[i]` ↔ `_rewardAlternativesContainer` 第 i 个子节点，
+    坐标读不到就**不输出**该动作（fail-closed）；REROLL 原地刷新要靠"选项 id 换批"判定成功。
 
 ## 10. 文档索引
 

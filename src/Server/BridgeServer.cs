@@ -40,6 +40,8 @@ public sealed class BridgeServer : IDisposable
     private readonly DecisionActions? _decisions;
     private readonly CardTextService? _cardText;
     private readonly LocTextService? _text;
+    /// <summary>observe 短文本本地化（角色名 / 卡牌奖励替代按钮名）；PCK 不可用时为 null。</summary>
+    private readonly Func<string, string, string?>? _localize;
     private readonly Func<string>? _diagnose;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
@@ -65,13 +67,14 @@ public sealed class BridgeServer : IDisposable
         _run = run;
         _cardText = loc is null ? null : new CardTextService(loc, state);
         _text = loc is null ? null : new LocTextService(loc, state);
+        _localize = _text is null ? null : _text.Lookup;
         _diagnose = diagnose;
         _runActions = run is null ? null : new RunActions(run, input);
         _decisions = run is null
             ? null
             : new DecisionActions(run, state, _runActions!, _sequence,
                 run is IMapReader mapReader ? new MapActions(mapReader, input) : null,
-                new ScreenActions(run, input));
+                new ScreenActions(run, input), _localize);
         _listener = new TcpListener(IPAddress.Loopback, port);
         Port = port;
     }
@@ -496,7 +499,7 @@ public sealed class BridgeServer : IDisposable
                     {
                         return (200, ObserveSnapshot.Failure("run reader not configured"));
                     }
-                    return (200, ObserveView.Build(_run.ReadRun()));
+                    return (200, ObserveView.Build(_run.ReadRun(), _localize));
                 }
 
                 case "/api/act":

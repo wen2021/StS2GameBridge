@@ -27,6 +27,8 @@ LocalContext.<NetId>k__BackingField (静态 ulong?) 匹配 _allies 中 <Player>.
   → 玩家 Creature._currentHp/_maxHp/_block/_powers；<MaxEnergy>
 敌人 _enemies → Creature._currentHp/_maxHp/_block/_powers/<CombatId>(uint?)/<Monster>
   → <Monster>.<Id>.Entry (id) / <NextMove>.<Intents>[] (意图)
+队友 _allies（排除本地 Creature 与 <Player>==null 的宠物）
+  → AllySnapshot：<Player>.<NetId>/<Character> + Creature._currentHp/_maxHp/_block/_powers/<CombatId>
 ```
 不在战斗（`_turnState==null` 或 `IsInProgress==false` 或 `State==null`）→ `InCombat=false`、空列表、`Ok=true`。
 
@@ -80,6 +82,14 @@ LocalContext.<NetId>k__BackingField (静态 ulong?) 匹配 _allies 中 <Player>.
 - `NGame.<Instance> → <RootSceneContainer>._currentScene (NRun) → <GlobalUi>k__BackingField → <TargetManager>._targetMode != 0`。
 - `TargetingKnown=false` 表示链路断（不在 NRun/GlobalUi/TargetManager 未挂），此时不要用 `Targeting` 判断。
 - 用途：`play` 选牌后若 `TargetingKnown && !Targeting`，说明游戏没接受这次选牌（费用/禁打判定），不再点击目标。
+
+### 1.9 队友（`Allies`，多人局）
+- `CombatState._allies` 是「玩家 + 宠物」；队友 = `<Player>k__BackingField != null` 且不等于本地 Creature
+  （本地玩家仍只出现在 `Player`，宠物/召唤物不算队友）。
+- 每人输出 `netId`、`combatId`（`<CombatId>` uint?）、`character`（`Player.<Character>` → `ReadModelEntry`）、
+  `hp/maxHp/block`、`alive`（`hp>0`）、`powers`（与敌人同一 `ReadPowers`，顺序 = `_powers` 顺序）。
+- 死亡队友仍保留（`alive=false`）；单人局返回空数组，字段不省略。
+- `PlayerCount` 语义未改：仍是 `_allies` 数量（含宠物）。
 
 ## 2. 实测输出（对照当前战局）
 

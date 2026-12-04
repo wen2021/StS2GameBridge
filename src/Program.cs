@@ -228,7 +228,9 @@ switch (command)
     case "observe":
     {
         var reader = new ClrmdStateReader(window);
-        var snap = ObserveView.Build(reader.ReadRun());
+        using LocStore loc = LocStore.Create(ResolvePckPath(null), null, out _);
+        var text = new LocTextService(loc, reader);
+        var snap = ObserveView.Build(reader.ReadRun(), text.Lookup);
         Console.WriteLine(JsonSerializer.Serialize(snap, jsonOpts));
         return snap.Ok ? 0 : 1;
     }

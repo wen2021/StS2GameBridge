@@ -95,6 +95,7 @@ CombatManager.<Instance>k__BackingField            (静态, CombatManager)
 | `<Modifiers>k__BackingField` / `<BadgeModels>k__BackingField` / `<RunModels>k__BackingField` / `<Dominion>k__BackingField` | 各模型列表 | 自定义/每日修饰等 |
 
 注意：`Allies`/`Enemies`/`Players`/`HittableEnemies` 等属性是 LINQ 计算，无字段；直接读 `_allies`/`_enemies`。玩家列表 = `_allies` 中 `<Player>k__BackingField != null` 的 Creature 的 Player。
+桥的 `CombatSnapshot.Allies`（第 9 条）= 该列表中**排除本地 Creature** 的项；宠物（`<Player>==null`）不算队友；死亡队友保留 `alive=false`。
 
 ### 2.3 玩家回合阶段
 `PlayerCombatState._phase`（PlayerTurnPhase 枚举）：None=0（非战斗/敌方回合）, Start=1, AutoPrePlay=2, **Play=3（可手动出牌）**, AutoPostPlay=4, End=5。来源 PlayerTurnPhase.cs。

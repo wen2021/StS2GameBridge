@@ -22,6 +22,8 @@ public sealed record CombatSnapshot
     /// <summary>玩家方人数（_allies 数量；单人=1）。</summary>
     public int PlayerCount { get; init; }
     public PlayerSnapshot? Player { get; init; }
+    /// <summary>多人局队友（_allies 中排除本地 Creature 与宠物）；单人局/非战斗为空数组，字段始终存在。</summary>
+    public List<AllySnapshot> Allies { get; init; } = new();
     public List<CardSnapshot> Hand { get; init; } = new();
     public List<EnemySnapshot> Enemies { get; init; } = new();
     public PileSnapshot Piles { get; init; } = new();
@@ -38,6 +40,20 @@ public sealed record PlayerSnapshot
     public int Block { get; init; }
     public int Energy { get; init; }
     public int MaxEnergy { get; init; }
+    public List<PowerSnapshot> Powers { get; init; } = new();
+}
+
+/// <summary>队友快照（多人局其他玩家；本地玩家在 Player，宠物不算队友）。
+/// 顺序 = _allies 顺序（去掉本地）；死亡队友保留，Alive=false。</summary>
+public sealed record AllySnapshot
+{
+    public ulong NetId { get; init; }
+    public uint? CombatId { get; init; }
+    public string Character { get; init; } = "";
+    public int Hp { get; init; }
+    public int MaxHp { get; init; }
+    public int Block { get; init; }
+    public bool Alive { get; init; }
     public List<PowerSnapshot> Powers { get; init; } = new();
 }
 

@@ -364,6 +364,10 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
         for (int i = 0; i < enemyAddrs.Count; i++)
             enemies.Add(ReadEnemy(enemyAddrs[i], i, nodeMap));
 
+        // 队友（多人局）：_allies 排除本地 Creature 与宠物（<Player>==null）。
+        List<ulong> allyCreatures = h.ReadListAddrs(h.ReadAddr(cs, "_allies"));
+        List<AllySnapshot> allies = ReadAllies(allyCreatures, meCreature);
+
         PlayerSnapshot? player = playerAddr != 0
             ? new PlayerSnapshot
             {
@@ -380,7 +384,7 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
         // 才统一进入 AutoPostPlay。这期间不能再出牌，否则会反复点无效操作。
         List<ulong> readyPlayers = h.ReadHashSetRefValues(h.ReadAddr(ts, "<PlayersReadyToEndTurn>k__BackingField"));
         bool localEndTurnReady = playerAddr != 0 && readyPlayers.Contains(playerAddr);
-        int playerCount = h.ReadListCount(h.ReadAddr(cs, "_allies"));
+        int playerCount = allyCreatures.Count;
         (bool targetingKnown, bool targeting) = ReadTargetingState();
 
         return new CombatSnapshot
@@ -395,6 +399,7 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
             PlayersReadyToEndTurn = readyPlayers.Count,
             PlayerCount = playerCount,
             Player = player,
+            Allies = allies,
             Hand = hand,
             Enemies = enemies,
             Piles = piles,
@@ -856,6 +861,37 @@ public sealed partial class ClrmdStateReader : IStateReader, IPileReader, IRunSt
             {
                 Id = ReadModelEntry(p),
                 Amount = h.ReadInt(p, "_amount"),
+            });
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// 多人局队友：_allies 是「玩家 + 宠物」，只保留 &lt;Player&gt; != null 且不是本地 Creature 的项。
+    /// 死亡队友仍返回（Alive=false），与 enemies 行为一致；单人局返回空列表。
+    /// </summary>
+    private List<AllySnapshot> ReadAllies(List<ulong> allyCreatures, ulong meCreature)
+    {
+        ClrReadHelper h = _helper!;
+        var list = new List<AllySnapshot>();
+        foreach (ulong c in allyCreatures)
+        {
+            if (c == meCreature)
+                continue; // 本地玩家在 Player，不重复
+            ulong p = h.ReadAddr(c, "<Player>k__BackingField");
+            if (p == 0)
+                continue; // 宠物/召唤物不是队友
+            int hp = h.ReadInt(c, "_currentHp");
+            list.Add(new AllySnapshot
+            {
+                NetId = h.ReadULong(p, "<NetId>k__BackingField"),
+                CombatId = h.ReadNullableUInt(c, "<CombatId>k__BackingField"),
+                Character = ReadModelEntry(h.ReadAddr(p, "<Character>k__BackingField")),
+                Hp = hp,
+                MaxHp = h.ReadInt(c, "_maxHp"),
+                Block = h.ReadInt(c, "_block"),
+                Alive = hp > 0,
+                Powers = ReadPowers(c),
             });
         }
         return list;

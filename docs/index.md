@@ -26,7 +26,7 @@ $env:GAMEBRIDGE_LOG='D:\makemod\sthes2\tools\GameBridge\gamebridge.log'   # 可�
 
 # 构建
 dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
-# 断言（258 条，不碰游戏）
+# 断言（285 条，不碰游戏）
 dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
 
 # 单次 CLI（必须用 dotnet exec，别用 apphost exe）
@@ -48,20 +48,20 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 
 | 文档 | 大小 | 什么时候翻 |
 | --- | --- | --- |
-| `bridge-state-api.md` | 37 KB | 要调接口 / 加字段 / 看拒绝文案。**契约主文档**，§0 是速查表 |
+| `bridge-state-api.md` | 70 KB | 要调接口 / 加字段 / 看拒绝文案。**契约主文档**，§0 是速查表 |
 | `handoff-fullrun-api.md` | 18 KB | 看阶段进度、任务 T1–T14、优化项 OPT-1~5、工程约定与坑（§4） |
-| `agent.md`（仓库根） | 11 KB | 要改代码：分层架构、代码地图、**新增一屏的 8 步流程**、10 条已知坑、测试写法 |
+| `agent.md`（仓库根） | 17 KB | 要改代码：分层架构、代码地图、**新增一屏的 8 步流程**、20 条已知坑、测试写法 |
 
 ### 勘察类（写代码前查字段/判别逻辑，别猜）
 
 | 文档 | 大小 | 内容 |
 | --- | --- | --- |
-| `p0-screen-machine.md` | 64 KB | 屏幕状态机判别决策树（哪个屏优先、怎么判） |
+| `p0-screen-machine.md` | 65 KB | 屏幕状态机判别决策树（哪个屏优先、怎么判） |
 | `p0-room-graphs.md` | 68 KB | 各屏托管对象图与字段路径（IL 核实） |
 | `p0-node-tree.md` | 20 KB | Godot 原生节点树、同名兄弟改名规律、通用节点定位 |
 | `p0-coop-loc.md` | 59 KB | co-op 语义矩阵 + **本地化 PCK v3 解包配方（§B）**——做 T13 前必读 |
-| `state-map.md` | 51 KB | 对象图地图；§0 读取约定、§9 可直接抄的字段路径、§8 卡牌变化机制 |
-| `native-coords.md` | 9.5 KB | Godot 4.5.1 原生偏移表 + 十字标记验证证据（换版本就作废） |
+| `state-map.md` | 53 KB | 对象图地图；§0 读取约定、§9 可直接抄的字段路径、§8 卡牌变化机制 |
+| `native-coords.md` | 11 KB | Godot 4.5.1 原生偏移表 + 十字标记验证证据（换版本就作废） |
 
 ### 实现报告 / 参考数据（想知道"当初怎么做的"再翻）
 
@@ -78,31 +78,32 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 
 | 路径 | 用途 |
 | --- | --- |
-| `tools/SeqTest/` | 258 条断言（假读器 + 真 HTTP 路径 + observe 就绪守卫） |
+| `tools/SeqTest/` | 285 条断言（假读器 + 真 HTTP 路径 + observe 就绪守卫） |
 | `tools/NativeProbe/` | 原生节点树勘察探针 |
 | `tools/CardCatalogCheck/` | 卡目录编译自检 |
 | `sthes2/docs/full-decomp/`、`docs/dc/` | 反编译参考（3899 文件；根目录 `decomp/` 是过期 0.113.1，别用） |
 
 ---
 
-## 4. 当前状态（2026-11-28）
+## 4. 当前状态（2026-12-04）
 
 - 能力：战斗、地图、奖励、选卡（网格 + 整组）、事件（ancient/default）、商店、休息、宝箱、药水（含瞄准）——**读 + 语义动作都已活体验证**。
 - 只有代码没活体验证：`relic_select`（遗物三选一）、`game_over`（局终）——没遇到真屏。
 - 只识别不输出内容：`deck_view` / `card_pile` / `simple_cards_view`。主菜单 / 角色选择 / 暂停 / 确认弹窗已支持语义动作（§22）。
 - 卡牌文本：`GET /api/card-text` / CLI `cardtext` 已活体验证（zhs/eng 两语言、uid 实例变量、show 升级分支）。
   快照不带文本（高频轮询不背大段字符串），需要时按需查。
-- 通用文本：`GET /api/text` 已活体验证（cards/relics/potions/powers/events 跨表、变量缺失如实标注）。
+- 通用文本：`GET /api/text` 已活体验证（cards/relics/potions/powers/events 跨表、变量缺失如实标注）；
+  新增 `characters` / `card_reward_ui` 两张表（键名已按 PCK 实表核对，待随第 10–11 条实机复验）。
 - 手牌选择态（`hand_select`）：改为按 uid 点 holder 命中区 + `_selectedCards` 回读校验，补了事件房内嵌战斗入口与
   `select:cancel`。**holder 点击与取消入口尚未实机跑过滤型选牌**（需要一张能触发从手牌选牌的牌）。
-- 测试：**258 断言全绿**；构建 0 错误（3 条既有可空性警告）。
+- 测试：**285 断言全绿**；构建 0 错误（3 条既有可空性警告）。
 - 输入通道：只有 `SendInput` 一条，发送前 `EnsureForeground`（切不到前台就拒绝，细节见 `bridge-state-api.md §25`）。
   2026-11-29 实机证明游戏窗口非前台时 Godot 忽略 `PostMessage` 投递的键盘消息，后台通道与自动回退已整体移除，
   `--input` / `inputprobe` 参数不存在。手牌 holder 几何中心落在虚拟屏下沿之外、导致 `hand_select` 点空的问题
   仍然保留修复（改取"矩形 ∩ 虚拟屏"交集中心）。
 - 实战反馈修复（`docs/agent-fix-requests.md`，2026-11-28）：① 地图 boss 点坐标（局部坐标误杀 → 点到窗口左上角）；
   ② 角色选择屏读不到角色：后缀类型扫描兜底 + 四项诊断字段 + `character_select_unreadable` 明确等待原因；
-  `characterButtonHandles==0` 时按原生子节点直接生成 `char:0..N`，可确认时至少给 `char:confirm`；
+  `characterButtonHandles==0` 时按原生子节点直接生成 `char:0..N`（**2026-12-04 已改为真实 id + 本地化名，见下**），可确认时至少给 `char:confirm`；
   ③ 多人宝箱/地图投票：本地已选未全员就绪时返回 `waiting_other_players`（地图 `votes` 汇总也进了 payload）。
   **这三项都只做了代码与单测，需实机复验**。
 - 实战反馈第 5 条（`df89112` 实机，休息处升级）：预览态确认/取消坐标改为多来源读取
@@ -112,6 +113,12 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 - 实战反馈第 2 条复验（`c8e758c` 实机，"失败后重开"路径仍读不到角色）：`characterButtonHandles==0` 时
   改按 `_charButtonContainer` 的原生子节点生成 `char:0..N`（选中态用 `_selectedButton` 原生指针对比），
   `canConfirm=true` 时即使 `options=[]` 也给出 `char:confirm`。**需实机复验**。
+  （**2026-12-04 已被第 10–11 条取代：id 改为真实模型 id + 本地化名，仍待实机复验**）
+- 实战反馈第 10–11 条（2026-12-04）：卡牌奖励屏输出 `skip` / `card_alt:<index>`（本地化文案，坐标读不到不输出）；
+  角色选择不再用 `char<i>` 当 id——托管按钮可达时读 `_character`，不可达时按 `ModelDb.AllCharacters` 顺序补真实 id，
+  选中 id 从 `_selectedButton._character` 直读；observe `label`/`data.name` 用 `characters` 表本地化名；
+  `/api/text` 新增 `table=characters` / `card_reward_ui`；诊断拆成 `characterManagedHandles` + `characterButtonHandles`。
+  **需实机复验（含双人/失败重开路径）**。
 - 定位层重构 + 快速模式商店（2026-11-29）：敌人锚点改为托管字段优先（`Bounds`→`%CenterPos`→子树 `Hitbox`→原点），
   多敌/螃蟹 boss 不再依赖 `child[0]`/直接子节点假设；敌人 payload 增 `screenSource/nodeMapped/positionError`，
   新增 `GET /api/diagnose`。Blitz 商店读 `_blitzEntries` + `%BlitzSlots`，暴露 `isBlitz/choicesRemaining`。
@@ -130,7 +137,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
   `Playable` 改为 fail-closed；`CombatSnapshot` 新增 `targeting/targetingKnown`；`play` 选牌后未进瞄准态即返回
   `card_unplayable` 且不再空点敌人。**需实机复验 Tangled 加费局面与"牌面费用=桥费用"**。
 - 已知弱点：事件 custom 布局退化成全堆扫描（慢）；休息屏可点性判定要枚举（几百 ms，别进高频轮询）。
-- Git：HEAD = `779a460`（敌人坐标改用 NCreature 缓存 `global_transform`，修正缩放容器 pivot 偏移）。
+- Git：HEAD = `009f4b4`（第 9 条已提交）；工作区含第 10–11 条与第 9 条文档的未提交改动。
 
 ---
 
@@ -140,10 +147,11 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 
 | 编号 | 任务 | 说明 |
 | --- | --- | --- |
-| T15 | 实战反馈三项复验 | 幕末点 boss（应 `traveling`）、单人开局选角色（2s 内出 `char:*`）、多人宝箱/地图投票等待语义 |
+| T15 | 实战反馈三项复验 | 幕末点 boss（应 `traveling`）、单人开局选角色（2s 内出真实角色 id + 中文名）、多人宝箱/地图投票等待语义 |
+| T16 | 第 10–11 条复验 | 卡牌奖励 `skip` / `card_alt:<index>`（REROLL 原地刷新）实际生效；角色屏真实 id + 中文名（含"失败后重开"路径、`characterManagedHandles` 诊断） |
 | T11 | 牌堆内容活体验证 | `/api/piles` 已实现，等下一场战斗核对逐张内容 |
 | T5 | 只读视图补全 | `deck_view` / `card_pile` / `simple_cards_view` 输出牌列表 + 关闭动作 |
-| T13 | 本地化文本 | ✅ **卡牌已落地**：`GET /api/card-text` + CLI `cardtext`（PCK 离线提表 + 实例变量替换 + 进程内缓存）。✅ **通用 key 查询已落地**：`GET /api/text`（任意表任意 key，含遗物/药水/能力/事件选项）。剩余：给遗物/药水补"实例数值变量"（目前查得到模板，数值型描述会 `textPartial=true`） |
+| T13 | 本地化文本 | ✅ **卡牌已落地**：`GET /api/card-text` + CLI `cardtext`（PCK 离线提表 + 实例变量替换 + 进程内缓存）。✅ **通用 key 查询已落地**：`GET /api/text`（任意表任意 key，含遗物/药水/能力/事件/角色 `characters`/奖励按钮 `card_reward_ui`）。剩余：给遗物/药水补"实例数值变量"（目前查得到模板，数值型描述会 `textPartial=true`） |
 | T14 | 多人局玩家列表 | `run.players[]`：netId/角色/hp/金币/遗物数/药水数/牌组数；战斗内补其他玩家 creature |
 | T1 | P5 全流程冒烟 | 从奖励屏一口气打到下一场战斗，验证跨屏状态机不丢 |
 | T2 | `relic_select` 活体验证 | 遇三选一：`observe` 列 `relic:<i>` → `act relic:0` → 屏关、遗物入账 |
@@ -186,7 +194,7 @@ dotnet exec $dll run         # 全量快照（执行层/调试视图）
 ### 6.2 开发纪律
 
 1. 改任何 payload 字段 → 立刻同步 `docs/bridge-state-api.md` + `README.md` + 断言，否则调用方和文档一起烂。
-2. 每次改动后必须跑：构建 + `SeqTest` 258 断言，全绿才算完成。
+2. 每次改动后必须跑：构建 + `SeqTest` 285 断言，全绿才算完成。
 3. 单测覆盖不到 UI/坐标，**涉及坐标的改动必须活体验证**（`observe` → `act` → `run` → 看日志 `[input]` 的真实点击坐标）。
 4. 新增一屏严格按 `agent.md §7` 的八步走，别自创流程。
 5. 先重读、不预测：每个动作前后都以真实快照为准，成功标准是"观测到状态变化"，不是"点了就当成功"。

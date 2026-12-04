@@ -22,12 +22,12 @@
 | 敌人定位 | ✅ | `GET /api/enemies`：客户区坐标，锚点来源 `screenSource=bounds/centerpos/hitbox/origin`（多来源兜底 + `/api/diagnose`） |
 | 批量顺序出牌 | ✅ | `POST /api/action/play-sequence` / CLI `seq`：uid>id>slot 解析、目标策略、每步重读+验证 |
 | 全流程快照 | ✅ | `GET /api/run` / CLI `run`：屏幕判别（combat/rewards/map/event/card_reward/…）+ run 元信息 + 各屏负载 |
-| 奖励屏读/选/跳过 | ✅ | `pick-reward` / `skip-rewards` / `pick-card-reward`：按钮坐标按对象地址对齐，点后重读验证 |
+| 奖励屏读/选/跳过 | ✅ | `pick-reward` / `skip-rewards` / `pick-card-reward`：按钮坐标按对象地址对齐，点后重读验证；卡牌奖励替代项 `skip` / `card_alt:<i>`（重掷/献祭，含本地化文案） |
 | 决策视图 + 语义动作 | ✅ | `GET /api/observe`（phase + 选项 id，无坐标）/ `POST /api/act {"id":...}`：决策代码不碰页面细节 |
 | 地图有向图 + 选点 | ✅ | `GET /api/map`（70 节点/85 边，一份快照出全图）/ `act {"id":"map:3,6"}`（只点可走节点） |
 | 单步操作 | ✅ | select / play-at / endturn / confirm / cancel / map / keys |
 | 卡牌文本 | ✅ | `GET /api/card-text` / CLI `cardtext`：中文名 + 描述，离线读 PCK，变量按实例替换（已活体验证 zhs/eng） |
-| 任意文本 | ✅ | `GET /api/text`：按 loc key 跨表查遗物/药水/能力/事件选项文本；变量没凑齐如实标 `textPartial` |
+| 任意文本 | ✅ | `GET /api/text`：按 loc key 跨表查遗物/药水/能力/事件/角色/奖励按钮文本；变量没凑齐如实标 `textPartial` |
 | 输入注入（SendInput） | ✅ | 键鼠一律 `SendInput`；发送前 `EnsureForeground`，切不到前台就拒绝（不会盲点） |
 | 找窗口 / 切前台 / 截屏 | ✅ | status / focus / capture |
 | 安全保护 | ✅ | 发送输入前切不到前台就**拒绝发送**；快照读失败拒绝执行；验证失败右键清理（不按 Escape，避免误开暂停菜单） |
@@ -256,7 +256,7 @@ POST /api/act                          {"id":"map:0,2"} / {"id":"reward:gold:0"}
                                        {"id":"play":<cardUid>,"target":"enemy:<uid>"} / {"id":"endturn"}
 GET  /api/card-text?id=BASH             按需查卡牌中文名/描述（离线读 PCK，进程内缓存表）
 GET  /api/card-text?uid=<cardUid>       从手牌实例读 Damage/Block 等变量后替换，得到当前生效文本
-GET  /api/text?key=<locKey>&table=all   按 loc key 查任意表文本（cards/relics/potions/powers/events）
+GET  /api/text?key=<locKey>&table=all   按 loc key 查任意表文本（cards/relics/potions/powers/events/characters/card_reward_ui）
 ```
 
 ```jsonc
@@ -352,7 +352,7 @@ GameBridge/
 - API 契约：[docs/bridge-state-api.md](docs/bridge-state-api.md)
 - 阶段与待办：[docs/handoff-fullrun-api.md](docs/handoff-fullrun-api.md)
 - **二次开发指南：[agent.md](agent.md)**（架构、代码地图、新增一屏步骤、已知坑）
-- 测试：`tools/SeqTest`（258 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
+- 测试：`tools/SeqTest`（285 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
 
 ## 运行日志
 
@@ -390,8 +390,9 @@ CLI 非 `serve` 命令只写文件、不回显，保证 stdout 只有结果 JSON
     `NRestSiteButton`（几百 ms）。不要放进高频轮询。
 11. **P5 未做**：跨屏连续动作（奖励屏一口气打到下一场战斗）尚未整体冒烟（TODO T1）。
 12. **实战反馈待实机复验**：幕末 boss 点点击（已改用"矩形∩虚拟屏"中心 + 节点原点兜底）、
-    单人开局角色选择屏读取（后缀类型扫描兜底 + `characterButtonHandles==0` 时按原生子节点生成 `char:N` +
-    读不到也给 `char:confirm`）、多人宝箱/地图投票的 `waiting_other_players` 语义。
+    单人开局角色选择屏读取（后缀类型扫描兜底 + `characterManagedHandles`/`characterButtonHandles` 诊断拆分 +
+    托管实例不可达时按 `ModelDb.AllCharacters` 顺序补真实 id + 读不到也给 `char:confirm`）、
+    多人宝箱/地图投票的 `waiting_other_players` 语义、卡牌奖励替代选项（`skip` / `card_alt:<i>` + 本地化文案）。
     代码与单测已就绪，活体验证见 `docs/agent-fix-requests.md`。
 
 ## 下一步

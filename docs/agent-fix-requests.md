@@ -6,8 +6,12 @@
 - 处理状态：第 1–3 条已实现（`96e8383`，第 2 条复验后再修于 `40d98e9`）；第 4 条处理为**移除后台通道、输入回到 `SendInput` 单通道**（2026-11-29）；
   第 5 条已实现（`c8e758c`）；第 6 条两次修复：锚点优先级改回 `%CenterPos`→Hitbox→原点（`%Bounds` 只进诊断），
   再用 NCreature 缓存 `global_transform` 修正缩放容器 pivot 偏移。第 7 条已实现（`NChooseACardSelectionScreen` 分支 + `card_choice_unreadable`）；
-  第 8 条已实现（费用全局 hook 重放 + `CostVerified`/`PlayableReason` fail-closed + `card_unplayable` + 选牌后瞄准态探针）。
-  均需实机复验。
+  第 8 条已实现（费用全局 hook 重放 + `CostVerified`/`PlayableReason` fail-closed + `card_unplayable` + 选牌后瞄准态探针）；
+  第 9 条已实现（`CombatSnapshot.Allies` + observe 顶层 `allies`，单人/非战斗 `[]`，死亡保留 `alive=false`）。
+  第 10–11 条已实现（2026-12-04：卡牌奖励 `alternatives` + `skip`/`card_alt:<i>` + 本地化文案；
+  角色真实 id + `characters` 表本地化名 + 诊断拆分 `characterManagedHandles`/`characterButtonHandles`）。
+  以上均需实机复验。
+- 第 12 条为 2026-12-04 新增需求，未实现。
 
 ---
 
@@ -423,6 +427,200 @@ play:<uid> → failed（verify failed: card still in hand, energy unchanged, tar
 
 - 费用被修改的局面下，`observe` 的 `cost` 与实际牌面一致；打不出的牌 `enabled=false`。
 - agent 不再出现"连续多张牌 invalid play → 5 次失败"的空转。
+
+---
+
+## 9. 多人局队友状态（HP/格挡/buff）完全未输出（P1，影响决策）
+
+### 现象
+
+- 多人局中 `observe.combat` 只有本地玩家的 `player` 和 `enemies`；`/api/run` 的 `combat` 另有 `playerCount`，
+  但两边都没有队友（`_allies`）的 HP、格挡、powers、意图字段。
+- agent 无法判断队友是否残血、身上有无力量/虚弱/易伤，也就无法做"集火 / 保人 / 等队友补刀"这类决策。
+  系统提示词只能让模型"不要假设队友会替你承担成本"，但数据上根本看不到队友。
+
+### 定位
+
+- [src/Contracts/CombatSnapshot.cs](../src/Contracts/CombatSnapshot.cs#L21-L26)：只有
+  `PlayersReadyToEndTurn`、`PlayerCount`、`Player`、`Enemies`，没有 allies 列表。
+- [src/Reading/ClrmdStateReader.cs](../src/Reading/ClrmdStateReader.cs#L322-L376)：战斗读取只
+  `ResolveLocalPlayer`（本地玩家）+ 遍历 `_enemies`；`_allies` 仅用于人数与 hook 迭代，没有逐人快照。
+- [src/Actions/ObserveView.cs](../src/Actions/ObserveView.cs#L584-L604)：`targets` 只由 `combat.Enemies` 生成。
+
+### 修改要求
+
+1. `CombatSnapshot` 增加 `Allies`（队友列表，元素至少含：`combatId`、`character`、`hp`、`maxHp`、
+   `block`、`powers`（id + amount）、`alive`）。本地玩家仍保留在 `Player`，不要改现有字段语义。
+2. `/api/run` 与 `observe` 输出该列表（`combat.allies`；`observe` 可放顶层 `allies` 或 `combat.allies`，
+   二选一即可，需在响应里稳定存在）。
+3. 单人局返回空数组 `[]`，不要省略字段；`playerCount` 保留。
+4. 队友的 powers 数量与顺序应与游戏内一致（与敌人 `powers` 同样的读取方式）。
+
+### 验收
+
+- 多人局 `observe` 返回 `allies`，每名队友的 HP/格挡/powers 与游戏画面一致；
+- 单人局 `allies=[]`，现有调用不回归；
+- 队友死亡后列表项仍可识别（`alive=false` 或从列表移除，行为需固定并写进文档）。
+
+---
+
+## 10. 卡牌奖励三选一缺少「跳过/替代选项」（P1，影响卡组质量，已实现）
+
+### 现象
+
+- 战斗后打开卡牌奖励三选一（`phase=card_choice`），`observe` 只有 `card:0..2`，没有任何跳过入口：
+
+  ```
+  阶段: card_choice
+  选项:
+  - card:0 [card] BLUDGEON ...
+  - card:1 [card] PILLAGE ...
+  - card:2 [card] CINDER ...
+  ```
+
+- 游戏画面该屏有「跳过」按钮（`CardReward.CanSkip=true` 时），有重掷/牺牲类遗物时还会多出对应按钮；
+  agent 看不到也点不到，只能强行拿一张牌，污染卡组。
+- `/api/run` 的 `cardReward.alternativeCount` 有值，但 observe 不暴露可执行选项，也没有按钮坐标。
+
+### 定位
+
+- `src/Actions/ObserveView.cs` `BuildCardChoice`：只把 `payload.Options` 映射成 `card:<i>`，完全没有 alternatives。
+- `src/Reading/ClrmdStateReader.Run.cs` `ReadCardReward`：`_extraOptions` 只读了数量（`AlternativeCount`），
+  没读 `OptionId`，也没读 `_rewardAlternativesContainer` 的原生子节点坐标。
+- 游戏侧（full-decomp）：
+  - `NCardRewardSelectionScreen._extraOptions`（`IReadOnlyList<CardRewardAlternative>`）+ `_rewardAlternativesContainer`
+    （按钮容器，子节点顺序 = `_extraOptions` 顺序）；`OnAlternateRewardSelected(index)` 即点击第 index 个替代按钮。
+  - `CardRewardAlternative.Generate`：`CanSkip` 时插入 `Skip`，`CanReroll` 时插入 `REROLL`，
+    遗物（如 Pael's Wing）还会追加 `SACRIFICE` 等。
+  - 文案：`new LocString("card_reward_ui", "OPTION_" + OptionId.ToUpperInvariant() + ".name")`。
+  - 该屏没有返回/后退按钮：`UseSharedBackstop=true` 只是遮罩层，不是可点按钮。
+
+### 修改要求
+
+1. `CardRewardPayload` 增加 `Alternatives`：每项含 `index`、`optionId`（SKIP / REROLL / SACRIFICE …）、
+   `screen`（`_rewardAlternativesContainer` 第 index 个原生子节点中心）。
+2. observe `BuildCardChoice` 输出：
+   - `optionId=SKIP` → `skip`（`kind=skip`，label 用 `card_reward_ui/OPTION_SKIP.name` 的本地化文案）；
+   - 其他 → `card_alt:<index>`（`data.optionId` + 本地化标题）；
+   - 按钮坐标读不到时**不输出**该项（fail-closed，别给点不到的动作）。
+3. `/api/act` 支持 `skip`（= 跳过本次卡牌奖励）与 `card_alt:<index>`；成功判据沿用"离开该屏/屏幕变化"。
+4. 不要输出 `back`：该屏游戏内确实没有返回按钮。
+
+### 验收
+
+- 有 Skip 的卡牌奖励屏：`observe` 出现 `skip`，点击后离开该屏且卡组数量不变；
+- 有 REROLL / SACRIFICE 时同样可见可点，标题是游戏内中文文案；
+- 没有 alternatives 时不回归（只有 `card:0..N`）。
+- 其余相位已覆盖跳过/返回的保持现状：`reward_choice(skip)`、`card_select(confirm/cancel/skip)`、
+  `relic_choice(relic:skip)`、`rest(rest:skip)`、`treasure(treasure:skip)`、`shop(shop:leave)`、
+  `event(proceed)`、`character_select(char:back)`、`menu/pause/modal` 的按钮。
+
+### 实现说明（2026-12-04）
+
+- `CardRewardPayload.alternatives[]`（`index` / `optionId` / `screen`）由 `ReadCardReward` 读
+  `_extraOptions[i].<OptionId>k__BackingField` 与 `_rewardAlternativesContainer` 第 i 个子节点中心得到；
+  `alternativeCount` 保留为 `alternatives.length`。
+- observe 的 label 通过 `LocTextService.Lookup("card_reward_ui", "OPTION_<大写>.name")` 在桥内解析
+  （`ObserveView.Build(run, localize)`）；无 PCK 时回落 `optionId`。坐标 `null` 的替代项不输出。
+- `DecisionActions` 的 `skip` 按当前屏幕分流：`card_reward` → `RunActions.SkipCardReward()`（点 SKIP），
+  其余屏幕仍走 `SkipRewards()`；`card_alt:<i>` → `PickCardAlternative(i)`。
+- `Expected.CardRewardTaken` 增加"选项 id 换批"判据，REROLL 原地刷新（数量不变）也能判定成功。
+
+---
+
+## 11. 角色选择没有角色名称（P1，无法按目标选角色，已实现）
+
+### 现象
+
+- 角色选择屏 `observe` 的 7 个选项全是 `char<i>`，没有任何角色 id/名称：
+
+  ```
+  阶段: character_select
+  菜单: 层 character_select | 有存档 否 | 已选角色 char0 | 可开始 是 | 进阶 0
+  选项:
+  - char:0 [character] char0 id=char0 locked=false selected=true random=false
+  ...
+  - char:6 [character] char6 id=char6 locked=false selected=false random=false
+  ```
+
+- agent 只能按序号盲选；用户注入的"玩铁甲战士"这类目标无法执行，也无法在日志里复盘选了谁。
+
+### 定位
+
+- `src/Reading/ClrmdStateReader.Menu.cs` `ReadCharacterSelect`：托管按钮映射 `byNative` 为空
+  （诊断字段 `characterButtonHandles=0`）时走兜底二，直接用 `_charButtonContainer` 原生子节点 +
+  `NativeCharacterLabel(节点名)`；节点名是 `CharacterSelectButton`，被规则退化成 `char<i>`。
+- 现有诊断只有 `characterButtonHandles`（= `byNative.Count`），分不清是"没扫到托管实例"
+  还是"扫到了但 `NativePtr` 映射失败"。
+- 游戏侧（full-decomp）：
+  - `NCharacterSelectButton._character`（`CharacterModel`）→ `ReadModelEntry` 即真实 id（如 `IRONCLAD`）；
+    `IsRandom` / `IsLocked` / `IsSelected` 都是托管字段。
+  - 容器顺序 = `ModelDb.AllCharacters`（IRONCLAD / SILENT / REGENT / NECROBINDER / DEFECT / FOOL）+ 末尾随机按钮；
+    随机按钮是 `NCharacterSelectScreen._randomCharacterButton`（直接读该字段判定，不要靠数量猜）。
+  - 名称/描述：pck 的 `characters` 表，key = `<ID>.title` / `<ID>.description`
+    （与游戏 `CharacterModel.CharacterSelectTitle/Desc` 一致）。
+
+### 修改要求
+
+1. 诊断拆分：分别输出 `managedHandles`（`FindInstances` 数量）与 `nativeMapped`（`NativePtr` 非 0 数量），
+   定位映射断点。
+2. 托管实例可达时：`id = _character → ReadModelEntry`，`isRandom/isLocked/isSelected` 照旧。
+3. 托管实例不可达时的兜底：`_charButtonContainer` 原生子节点按 `ModelDb.AllCharacters` 顺序补 id
+   （角色模型可从 `ModelDb._contentById` 静态字典筛 `CharacterModel` 得到），
+   `_randomCharacterButton` 对应的子节点标 `random=true`；不要在桥里硬编码中文名。
+4. `/api/text` 增加 `table=characters`；observe 选项输出：`label` = 本地化名称（如「铁甲战士」），
+   `data.id` = 真实 id（如 `IRONCLAD`），`data.name` = 本地化名称；`menu.selectedCharacter` 同步为真实 id。
+5. 不再把 `char<i>` 当角色 id（可以保留 `data.index`）。
+
+### 验收
+
+- 角色选择屏每个角色选项都带真实 id 与中文名，随机按钮 `random=true`；
+- 选中项与画面高亮一致，`menu.selectedCharacter=IRONCLAD`（以实际选中角色为准）；
+- `char:N` 选角 → `char:confirm` 开局全流程正常，含"失败后重开"路径。
+
+### 实现说明（2026-12-04）
+
+- 诊断字段：新增 `characterManagedHandles`（堆扫描/后缀扫描命中数）；
+  `characterButtonHandles` 保留原语义 = NativePtr 映射成功数（即需求里的 nativeMapped）。
+- `ModelDb.AllCharacters` 是**计算属性**（ClrMD 不能调用方法），`ModelDb._contentById` 只能给角色集合、
+  给不出顺序，因此兜底二在桥内镜像 `AllCharacters` 的固定 6 个模型 id（`IRONCLAD`/`SILENT`/`REGENT`/
+  `NECROBINDER`/`DEFECT`/`FOOL`），再配合 `_randomCharacterButton._character` 得到随机 id。
+- 选中 id 一律从屏字段 `_selectedButton._character` 直读（不依赖堆扫描）；observe 的 label/data.name
+  用 `/api/text` 同源的 `characters` 表 `<ID>.title` 解析，`data.id` 为真实模型 id，`data.index` 保留位置。
+
+---
+
+## 12. observe 的敌人目标缺槽位，指向性药水无法指定目标（P2）
+
+### 现象
+
+- agent 使用指向性药水（如火焰药水）时按约定传 `target="enemy:<uid>"`，但桥的 `ActPotion`
+  只把 target 当**整数敌人槽位**解析（`int.TryParse`），字符串解析失败变成 null，
+  最终固定命中"第一个存活敌人"；多敌人时会打错目标。
+- observe 的 `targets[].data` 目前没有 `slot`，agent 无法把 `enemy:<uid>` 映射成药水需要的槽位。
+
+### 定位
+
+- `src/Actions/DecisionActions.cs` `ActPotion`：`int? targetSlot = int.TryParse(target, out int t) ? t : null;`
+- `src/Actions/ObserveView.cs` `BuildCombat`：targets 只输出 hp/maxHp/block/powers/intent 等，无 slot。
+- `src/Actions/ScreenActions.cs` `PickPotionTarget` 依赖 `EnemySnapshot.Slot`。
+
+### 修改要求
+
+1. observe 的每个 target `data` 增加 `slot`（`EnemySnapshot.Slot`，整数）。
+2. `/api/act` 的 `potion:use:<slot>` 继续接受整数 target；可选支持 `enemy:<uid>` 字符串
+   （桥内解析成对应敌人槽位），便于 agent 直接用目标 id。
+3. 可选（非必须）：observe 把腰带药水直接输出为 `potion:use:<slot>` / `potion:discard:<slot>`
+   选项；agent 侧已做去重兼容，不会重复添加。
+
+### 验收
+
+- 多敌人战斗：指定第二个敌人使用指向性药水，效果确实落在该敌人上；
+- targets 里每个敌人都有 `slot`，且与 `potion:use` 的 target 槽位一致。
+
+### 实现说明
+
+（待实现）
 
 ---
 

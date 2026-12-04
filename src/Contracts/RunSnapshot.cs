@@ -195,8 +195,21 @@ public sealed record RewardItem
 public sealed record CardRewardPayload
 {
     public List<RunCardInfo> Options { get; init; } = new();
-    /// <summary>额外选项（如重掷/其它）按钮文字不可读时给 index。</summary>
+    /// <summary>非卡牌选项（跳过 / 重掷 / 献祭…），顺序 = 游戏按钮顺序（_extraOptions 顺序）。</summary>
+    public List<CardRewardAlternativeInfo> Alternatives { get; init; } = new();
+    /// <summary>非卡牌选项数量（= <see cref="Alternatives"/>.Count，保留旧字段）。</summary>
     public int AlternativeCount { get; init; }
+}
+
+/// <summary>卡牌奖励屏的非卡牌选项（NCardRewardSelectionScreen._extraOptions[i]）。</summary>
+public sealed record CardRewardAlternativeInfo
+{
+    /// <summary>在 _extraOptions / _rewardAlternativesContainer 中的序号（0 基）。</summary>
+    public int Index { get; init; }
+    /// <summary>游戏 OptionId（Skip / REROLL / SACRIFICE …，原样大小写；本地化 key = card_reward_ui/OPTION_&lt;大写&gt;.name）。</summary>
+    public string OptionId { get; init; } = "";
+    /// <summary>替代按钮客户区中心；null=按钮坐标读不到（observe 不输出该动作）。</summary>
+    public ScreenPoint? Screen { get; init; }
 }
 
 public sealed record RunEndInfo
@@ -245,8 +258,11 @@ public sealed record MenuPayload
     // ---- 诊断（layer=character_select 时用来定位"读不到角色"）----------------
     /// <summary>_charButtonContainer 的原生指针是否读到（false=屏还没挂树/字段空）。</summary>
     public bool CharacterContainerNative { get; init; }
-    /// <summary>堆里按类型名匹配到的角色按钮实例数。</summary>
+    /// <summary>堆里找到且 NativePtr 映射成功的角色按钮数（旧字段，= NativeMapped）。</summary>
     public int CharacterButtonHandles { get; init; }
+    /// <summary>FindInstances（含类型名后缀兜底）扫到的角色按钮托管实例数；与上面一起区分
+    /// "没扫到实例" 与 "扫到了但 NativePtr 映射失败"。</summary>
+    public int CharacterManagedHandles { get; init; }
     /// <summary>容器原生子节点数（0=按钮还没实例化）。</summary>
     public int CharacterContainerChildren { get; init; }
     /// <summary>容器里有子节点却一个角色都没解析出来 → 读不到（不是加载中），调用方应止损上报。</summary>

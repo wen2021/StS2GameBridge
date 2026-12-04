@@ -6,7 +6,7 @@ public sealed record TextQuery
     public List<string> Keys { get; init; } = new();
     /// <summary>显式语言；null = 用活体 LocManager 的值（读不到回落默认）。</summary>
     public string? Lang { get; init; }
-    /// <summary>cards | relics | potions | powers | events | all（默认 all）。</summary>
+    /// <summary>cards | relics | potions | powers | events | characters | card_reward_ui | all（默认 all）。</summary>
     public string Table { get; init; } = "all";
     public bool Raw { get; init; }
     /// <summary>调用方显式给的变量（覆盖模板占位符）。</summary>
@@ -46,7 +46,10 @@ public sealed record TextLookupResponse
 public sealed class LocTextService
 {
     /// <summary>table=all 的查找顺序（先命中先返回）。</summary>
-    public static readonly string[] AllTables = { "cards", "relics", "potions", "powers", "events" };
+    public static readonly string[] AllTables =
+    {
+        "cards", "relics", "potions", "powers", "events", "characters", "card_reward_ui",
+    };
 
     private const int LangProbeIntervalMs = 5000;
 
@@ -125,6 +128,26 @@ public sealed class LocTextService
             Source = "pck",
             Texts = texts,
         };
+    }
+
+    /// <summary>
+    /// 单键查询（observe 热路径用）：当前语言 → eng 回退，做变量替换并剥 BBCode；未命中/不可用返回 null。
+    /// 角色名、奖励替代按钮名这类短文本没有调用方变量，缺变量时视同未命中（不返回半成品模板）。
+    /// </summary>
+    public string? Lookup(string table, string key)
+    {
+        if (!_loc.Available || string.IsNullOrWhiteSpace(table) || string.IsNullOrWhiteSpace(key))
+        {
+            return null;
+        }
+
+        if (!_loc.TryGet(table.Trim(), key.Trim(), out string template, out _))
+        {
+            return null;
+        }
+
+        string formatted = LocFormat.StripTags(LocFormat.Format(template, null, upgraded: false, out List<string> missing));
+        return missing.Count == 0 && formatted.Length > 0 ? formatted : null;
     }
 
     private TextLookupInfo Lookup(string rawKey, IReadOnlyList<string> tables, TextQuery query)
