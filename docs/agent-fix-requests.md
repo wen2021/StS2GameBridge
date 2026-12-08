@@ -12,6 +12,8 @@
   角色真实 id + `characters` 表本地化名 + 诊断拆分 `characterManagedHandles`/`characterButtonHandles`）。
   以上均需实机复验。
 - 第 12 条已实现（2026-12-04：observe `targets[].data.slot` + `potion:use:*` 的 `target` 支持 `enemy:<uid>`）。
+- 第 13 条已实现（2026-12-08：结束态容器读不到时按模型过滤 `Option.IsProceed` 按钮兜底 + `kind` 基类链兜底）。
+- 第 14 条已实现（2026-12-07：`event.shop` 内嵌商店 + `shop:*` 复用 + proceed 坐标）。
 
 ---
 
@@ -625,8 +627,147 @@ play:<uid> → failed（verify failed: card still in hand, energy unchanged, tar
   找存活敌人再取其 `slot`，找不到返回 `target_not_found`，状态读失败返回 `state_read_failed`；
   其他字符串返回 `bad potion target`（不再静默退化成"第一个存活敌人"）。
 - 该项为可选实现（agent 侧已有 `potionTarget()` 用 `targets[].data.slot` 自行换算），两者可同时工作。
-  修改要求第 3 条（observe 直接输出 `potion:use` 选项）未做：agent 侧已自行合成并去重。
+  修改要求第 3 条（observe 直接输出 `potion:use` 选项）**决定不做**：agent 侧已合成并去重，
+  桥侧再输出会造成重复选项，非缺陷，无需再改。
 - 待办：仍缺"多敌人用指向药水命中指定目标"的实机复验。
+
+---
+
+## 13. 事件结束后「前进」按钮读不到坐标，event:0 无法点击（P0，已实现）
+
+### 现象（2026-12-07 实机，游戏 v0.114.0）
+
+- observe 返回 `phase=event_choice`、`options=[event:0]`（`kind=proceed`、`data.proceed=true`），`interactive=true`；
+- 游戏画面是事件结束态，右下角显示「前进」按钮；
+- 执行 `event:0` 返回 `failed: event option 0 has no clickable coordinate`，可稳定复现；
+- agent 只能反复等待，最终触发卡相位止损。
+
+### 定位
+
+- `ClrmdStateReader.Screens.cs:ReadEventPayload()` 的 `finished` 分支固定用
+  `ReadChildrenCenters(ReadAddr(layout, "_optionsContainer"), 1)` 取第一个子节点中心；
+- 实际事件结束态的「前进」按钮不在 `_optionsContainer` 子节点里（或该布局下 `_currentScene`/`_optionsContainer` 读取失败），
+  导致 `screens` 为空、`EventOptionInfo.Screen=null`；
+- `ScreenActions.ChooseEventOption()` 对 `option.Screen is null` 直接 fail，没有兜底。
+
+### 要求
+
+1. `finished` 分支不要只依赖 `_optionsContainer`：优先读取 `NEventLayout` 的 proceed / continue 按钮
+   （字段名按 v0.114.0 实际节点确认），读不到再退回容器子节点。
+2. 兜底：在事件布局子树内扫描 `NEventOptionButton`（`FindInstances` 限定 `_event` 模型），
+   取 `IsProceed=true` 的按钮中心；仍读不到才返回 null。
+3. 保持 fail-closed，不得用固定坐标或容器中心猜测。
+4. 若 0.114.0 调整了事件布局类型名（`NEventLayout`/`NAncientEventLayout`/`NCombatEventLayout` 判定失效），
+   需同步修正 `kind`，避免误走 `custom` 分支。
+
+### 验收
+
+- 事件结束画面下 observe 的 `event:0` 带 `data.proceed=true`，动作返回 `applied`/`clicked`；
+- 普通事件多选项的坐标与点击不受影响；
+- 事件战斗（`event_combat`）与远古事件布局均可正常选择并前进。
+
+### 实现说明（2026-12-08）
+
+- 要求 1 的字段不存在：v0.114.0 `NEventLayout` 没有独立的 proceed/continue 按钮字段——
+  `NEventRoom.SetOptions()` 在 `IsFinished` 时构造 `new EventOption(model, Proceed, "PROCEED", isProceed:true)`
+  并 `Layout.AddOptions()`，按钮仍是 `_optionsContainer` 里的普通 `NEventOptionButton`。
+  因此保留"优先读容器子节点"；`ClrReadHelper.Field()` 本就沿继承链查字段，`NAncientEventLayout`/
+  `NCombatEventLayout` 读基类 `_optionsContainer` 不受影响。
+- 要求 2：新增 `FindProceedButtonScreen()` 兜底——`FindInstances(NEventOptionButton, "_event"==模型)` →
+  `<Option>k__BackingField` → `Option.<IsProceed>k__BackingField==true` → `TryNativeCenter(button)`；
+  仅在容器坐标读不到时执行（避免普通读取每帧堆扫描）。FakeMerchant 不走此路径（用 `_proceedButton`）。
+- 要求 3：兜底同样 fail-closed，扫不到保持 `screen=null`，`event:0` 继续明确拒绝，不猜坐标。
+- 要求 4：`kind` 判定增加基类链兜底（运行时类型名未命中时，按基类 `NCombatEventLayout`/`NAncientEventLayout`/
+  `NEventLayout` 归一），避免布局子类改名/新增时误走 custom 分支。
+- 验证：构建 0 错误（2 条既有可空性警告）；SeqTest 297 断言全绿（读取层兜底无法用假读器覆盖）。
+- 待实机复验：普通事件结束态（当前存档是 FakeMerchant，其 proceed 由第 14 条单独覆盖，不经过本兜底）。
+
+---
+
+## 14. 问号房特殊商店（商人事件）被当成 event_choice，商品未输出（P0，已实现）
+
+### 现象（2026-12-07 实机，v0.114.0，第 1 幕第 4 层）
+
+- 画面是问号房触发的特殊商店：巨大手掌悬浮若干遗物/药水，标价 53/47/46/45/44/46，金币 226，
+  左侧有红色返回箭头；
+- observe 返回 `phase=event_choice`、`screen=event`、`options=[event:0]`（`PROCEED`），
+  `interactive=true`，`gold=226`，`note=custom`；没有 `shop` payload，也没有任何商品条目；
+- 同一个 `event:0` 点击返回 `no clickable coordinate`（见第 13 条）；
+- 结果：agent 既不知道有哪些商品，也无法购买，只能空转。
+
+### 定位建议
+
+- `ClrmdStateReader.Screens.cs:ReadEventPayload()` 在该事件里读到 `_isFinished=true`，
+  于是只合成一个 `PROCEED` 选项；商品是在事件结束后才展示的，不属于 `EventOption` 列表；
+- 商品节点可能来自该事件模型持有的商人库存，或 `NMerchantInventory` 的悬浮商品布局，
+  与普通商店 `_entries`/分类容器不同；
+- `note=custom` 说明 `_currentScene` 的类型名未命中 `NEventLayout`/`NAncientEventLayout`/`NCombatEventLayout`
+  任一判定，桥走了 custom 分支；该分支用 `FindOptionButtonScreens` 扫描 `NEventOptionButton`
+  也扫不到实例，因此坐标为空。需要确认 0.114.0 该商店/事件的实际布局类型名与选项按钮类型名；
+- 需要按 v0.114.0 实际节点确认商品来源、价格字段与 `NEventOptionButton`/按钮绑定关系。
+
+### 要求
+
+1. 识别该类事件为可购买界面：输出商品 `id`、`price`、`affordable`、可点击坐标；
+   可复用 `shop` payload 并增加 `embedded=true`，或新增 `event_shop` 数组。
+2. 动作 id 复用 `shop:<i>` 或新增 `event_shop:<i>`；购买后必须回读金币/背包验证，
+   未验证不得报成功。
+3. `event:0` 保留为离开（返回地图）选项，并给出可点击坐标。
+4. fail-closed：商品读取失败时仍要输出离开选项，不能让 agent 只能等待。
+
+### 验收
+
+- 该界面 observe 输出商品、价格与是否买得起；金币足够时购买成功、金币减少、遗物/药水入包；
+- 不购买时可以点离开返回地图；
+- 普通事件（非商店）输出不受影响。
+
+### 实现说明（2026-12-07）
+
+- 识别：`NEventRoom._eventContainer._currentScene` 运行时类型为 `NFakeMerchant` 时，`event.shop` 输出内嵌商店
+  （`embedded=true`），相位仍是 `event_choice`；普通事件 `shop=null`，走原逻辑（含 custom 堆扫描）。
+- 商品/价格：`FakeMerchant._inventory._relicEntries` 的 `<Model>k__BackingField` 与 `_cost`
+  （`stocked = Model!=null`；事件房不是 MerchantRoom，不触发 `Hook.ModifyMerchantPrice`）。
+- 坐标：`NFakeMerchant.%Inventory`（`NMerchantInventory`）的 `_relicContainer` 子节点（取槽内 `Hitbox`）；
+  `openScreen = NFakeMerchant.MerchantButton`、`backScreen = NMerchantInventory._backButton`（左侧红色返回箭头）、
+  `proceedScreen = NFakeMerchant._proceedButton`（返回地图）。货架收起时 `_slotsContainer` 在 y=-1000，
+  条目坐标输出 null（fail-closed，不猜）。
+- `event:0`（PROCEED）的坐标改为读 `_proceedButton`（自定义布局没有 `_optionsContainer`），
+  货架展开期间游戏会禁用该按钮 → `observe` 给 `enabled=false`、`data.reason=inventory_open`，
+  动作直接拒绝（`event inventory is open; close it first`），避免点空。
+- 动作复用 `shop:open` / `shop:<i>` / `shop:leave`（无需新 id）。`shop:leave` 在事件内嵌商店只关货架；
+  离开事件用 `event:0`。购买验证用声明式转换 `event_shop:buy:<i>`（金币下降 / 该条售罄 / 离开事件屏），
+  未观测到即 `applied_but_unverified`，不报成功。
+- 实机（2026-12-07，v0.114.0，存档 FAKE_MERCHANT，金币 226）：开货架 → 6 件商品坐标有效（如 (601,148)/(761,189)…）、
+  返回箭头 (35,456)；关货架 → `isOpen=false`、前进坐标恢复 (1003,478)、金币不变。
+- 待复验：实际购买一件（扣金/入包/售罄三条件）；第 13 条（普通事件结束态前进坐标）本次未做。
+
+---
+
+## 15. observe 的 card_select 缺少屏幕提示语，agent 只能靠触发动作猜选牌目的（P2）
+
+- 发现版本：v0.114.0（2026-12-08，单人局事件选牌）
+
+### 现象
+
+- 选卡屏顶部有明确提示（例："选择 1 张牌加入你的手牌。"），但 `observe` 的 `card_choice` 只给
+  `card_select:<i>` 候选与约束，没有任何"这次选牌要做什么"的字段。
+- agent 无法区分 升级 / 删除 / 变化 / 加入手牌 / 复制 等目的，曾把"加入手牌"误判成"删牌"，
+  选出最差的牌。
+
+### 建议
+
+- `observe` 增加 `cardSelect.prompt`（或 `purpose`）：优先读屏幕上的提示文本原样输出；
+  读不到文本时退化为枚举 `upgrade | remove | transform | add_to_hand | duplicate | unknown`，
+  两者都拿不到时给 `null`，不要猜。
+- 屏节点类型（`NDeckCardSelectScreen` 等）已在 `/api/run` 的 `cardSelect.kind` 提供，
+  `observe` 也可一并透出，便于按屏区分语义。
+- 不要求把提示文本本地化：原样返回当前语言文本即可，agent 侧直接展示。
+
+### 验收
+
+- 进入"选择 1 张牌加入你的手牌"的选卡屏时，`observe.cardSelect.prompt` 返回该提示文本（或 `purpose=add_to_hand`）。
+- 升级/删牌/变化选卡屏分别返回对应文本或枚举。
+- 读不到时返回 `null`，不得用固定文案兜底。
 
 ---
 
@@ -639,3 +780,4 @@ play:<uid> → failed（verify failed: card still in hand, energy unchanged, tar
   60 秒打印"桥可能未适配该界面"警告，超过 3 分钟自动停止运行。
 - 战斗内本回合 `play` 失败累计 ≥3 次：判定费用/可打出状态不可信，直接结束回合收敛（避免无限换牌空转）。
 - 因此 1、2、7、8 几个问题不会让 agent 无限空转，但功能仍然不可用，需要桥侧修复。
+

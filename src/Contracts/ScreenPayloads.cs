@@ -15,6 +15,8 @@ public sealed record EventPayload
     /// <summary>EventModel.IsFinished：true 时事件已结束，只剩一个合成 Proceed 选项。</summary>
     public bool IsFinished { get; init; }
     public List<EventOptionInfo> Options { get; init; } = new();
+    /// <summary>事件内嵌商店（问号房 FakeMerchant）：商品/价格/坐标；普通事件为 null。</summary>
+    public ShopPayload? Shop { get; init; }
 }
 
 public sealed record EventOptionInfo
@@ -44,6 +46,8 @@ public sealed record ShopPayload
     public List<ShopEntryInfo> Entries { get; init; } = new();
     /// <summary>快速模式（Blitz）商店：条目来自 _blitzEntries / %BlitzSlots。</summary>
     public bool IsBlitz { get; init; }
+    /// <summary>true=事件内嵌商店（screen=event、Event.Shop），动作 id 仍是 shop:&lt;i&gt;。</summary>
+    public bool Embedded { get; init; }
     /// <summary>Blitz 剩余选择次数（非 Blitz 为 null）。</summary>
     public int? ChoicesRemaining { get; init; }
     /// <summary>返回按钮（关闭货架）客户区中心；读不到为 null。</summary>

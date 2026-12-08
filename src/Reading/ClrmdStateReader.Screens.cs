@@ -16,8 +16,10 @@ public sealed partial class ClrmdStateReader
     /// <summary>
     /// 事件屏：EventModel._currentOptions 给选项，NEventLayout._optionsContainer 的原生子节点给坐标
     /// （AddOptions 按索引创建，顺序一致）。IsFinished 时游戏会用一个合成 Proceed 选项替换列表。
+    /// 自定义布局（FakeMerchant 问号房商店）没有 _optionsContainer：商品读事件自带 MerchantInventory，
+    /// 前进坐标取 NFakeMerchant._proceedButton。
     /// </summary>
-    private EventPayload? ReadEventPayload(ulong roomNode)
+    private EventPayload? ReadEventPayload(ulong roomNode, int gold)
     {
         ClrReadHelper h = _helper!;
         ulong model = h.ReadAddr(roomNode, "_event");
@@ -35,12 +37,24 @@ public sealed partial class ClrmdStateReader
             : layoutType.Contains("NAncientEventLayout", StringComparison.Ordinal) ? "ancient"
             : layoutType.Contains("NEventLayout", StringComparison.Ordinal) ? "default"
             : "custom";
+        // 0.114.0 类型名判定失效时的兜底：按基类链归一（子类新增/改名时不至于误走 custom）。
+        if (kind == "custom" && layout != 0)
+        {
+            string baseType = ShortTypeName(h.TypeOf(layout)?.BaseType);
+            if (baseType.Contains("NCombatEventLayout", StringComparison.Ordinal)) kind = "combat";
+            else if (baseType.Contains("NAncientEventLayout", StringComparison.Ordinal)) kind = "ancient";
+            else if (baseType == "NEventLayout") kind = "default";
+        }
+
+        ShopPayload? embeddedShop = null;
+        if (kind == "custom" && layoutType.Contains("NFakeMerchant", StringComparison.Ordinal))
+            embeddedShop = ReadFakeMerchantShop(layout, model, gold);
 
         List<ScreenPoint?> screens;
         if (kind == "custom")
         {
-            // 自定义布局没有标准选项容器：退回堆枚举（仅此屏一次）。
-            screens = FindOptionButtonScreens(h, model);
+            // 自定义布局没有标准选项容器：退回堆枚举（仅此屏一次）；问号房商店无选项按钮，跳过。
+            screens = embeddedShop is not null ? new List<ScreenPoint?>() : FindOptionButtonScreens(h, model);
         }
         else
         {
@@ -51,14 +65,23 @@ public sealed partial class ClrmdStateReader
         var options = new List<EventOptionInfo>();
         if (finished)
         {
+            ScreenPoint? proceed = screens.Count > 0 ? screens[0] : null;
+            // 0.114.0 普通布局没有独立的 proceed/continue 字段：NEventRoom.SetOptions 把 PROCEED 做成普通
+            // EventOption 塞进 _optionsContainer（按钮 IsProceed=true）。容器读不到（按钮未生成/布局变体）时，
+            // 退回堆内按 _event 过滤的 IsProceed 按钮取中心；仍读不到保持 null（fail-closed）。
+            if (proceed is null && embeddedShop is null)
+                proceed = FindProceedButtonScreen(h, model);
             // 合成 Proceed 选项：index=0，文本 key=PROCEED，与 NEventRoom.SetOptions 一致。
             options.Add(new EventOptionInfo
             {
                 Index = 0,
                 TextKey = "PROCEED",
                 Proceed = true,
-                Screen = screens.Count > 0 ? screens[0] : null,
+                Screen = proceed,
             });
+            // FakeMerchant 的「前进」（返回地图）是 NFakeMerchant._proceedButton，不在选项容器里。
+            if (options[0].Screen is null && embeddedShop?.ProceedScreen is not null)
+                options[0] = options[0] with { Screen = embeddedShop.ProceedScreen };
         }
         else
         {
@@ -72,6 +95,53 @@ public sealed partial class ClrmdStateReader
             ModelId = ReadModelEntry(model),
             IsFinished = finished,
             Options = options,
+            Shop = embeddedShop,
+        };
+    }
+
+    /// <summary>
+    /// 问号房 FakeMerchant（事件内嵌商店）：FakeMerchant._inventory 的 _relicEntries 给商品/价格，
+    /// NFakeMerchant.%Inventory（NMerchantInventory）的 _relicContainer 子节点给坐标（Initialize 按索引填充）。
+    /// 货架未展开时 _slotsContainer 被平移到 y=-1000，坐标会被越界校验拦掉（fail-closed）。
+    /// </summary>
+    private ShopPayload? ReadFakeMerchantShop(ulong layout, ulong eventModel, int gold)
+    {
+        ClrReadHelper h = _helper!;
+        ulong shopNode = h.ReadAddr(layout, "<Inventory>k__BackingField");
+        ulong invModel = h.ReadAddr(eventModel, "_inventory");
+        if (shopNode == 0 || invModel == 0)
+            return null;
+
+        List<ulong> relics = h.ReadListAddrs(h.ReadAddr(invModel, "_relicEntries"));
+        List<ScreenPoint?> centers = ReadSlotCenters(h.ReadAddr(shopNode, "_relicContainer"), relics.Count);
+        var entries = new List<ShopEntryInfo>();
+        for (int i = 0; i < relics.Count; i++)
+        {
+            // IsStocked 是 Model != null 的计算属性，买走即置 null；价格直接取 _cost（事件房不触发商人调价 hook）。
+            ulong relic = h.ReadAddr(relics[i], "<Model>k__BackingField");
+            int cost = h.ReadInt(relics[i], "_cost");
+            entries.Add(new ShopEntryInfo
+            {
+                Index = i,
+                Category = "relic",
+                LocalIndex = i,
+                Item = relic != 0 ? ReadModelEntry(relic) : "",
+                Cost = cost,
+                EnoughGold = cost <= gold,
+                Stocked = relic != 0,
+                Screen = i < centers.Count ? centers[i] : null,
+            });
+        }
+
+        return new ShopPayload
+        {
+            Embedded = true,
+            IsOpen = h.ReadBool(shopNode, "<IsOpen>k__BackingField"),
+            Gold = gold,
+            OpenScreen = TryNativeCenter(h.ReadAddr(layout, "<MerchantButton>k__BackingField")),
+            Entries = entries,
+            BackScreen = TryNativeCenter(h.ReadAddr(shopNode, "_backButton")),
+            ProceedScreen = TryNativeCenter(h.ReadAddr(layout, "_proceedButton")),
         };
     }
 
@@ -84,6 +154,24 @@ public sealed partial class ClrmdStateReader
         foreach ((int index, ScreenPoint? screen) in hits.OrderBy(x => x.Index))
             screens.Add(screen);
         return screens;
+    }
+
+    /// <summary>
+    /// 事件结束态兜底：堆内按 `_event` 过滤选项按钮，取 `Option.IsProceed=true` 且坐标可读的第一个。
+    /// 不猜坐标，扫不到就返回 null（由调用方保持 fail-closed）。
+    /// </summary>
+    private ScreenPoint? FindProceedButtonScreen(ClrReadHelper h, ulong eventModel)
+    {
+        foreach (ulong button in h.FindInstances(NEventOptionButtonType, "_event", eventModel))
+        {
+            ulong option = h.ReadAddr(button, "<Option>k__BackingField");
+            if (option == 0 || !h.ReadBool(option, "<IsProceed>k__BackingField"))
+                continue;
+            ScreenPoint? screen = TryNativeCenter(button);
+            if (screen is not null)
+                return screen;
+        }
+        return null;
     }
 
     private EventOptionInfo ReadEventOption(ulong option, int index, ScreenPoint? screen)

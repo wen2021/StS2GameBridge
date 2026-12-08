@@ -225,7 +225,7 @@ public sealed partial class ClrmdStateReader
 
         // P3 四屏负载：只在对应屏读取（休息处含一次堆枚举，别放进无关屏）。
         if (screen is "event" or "event_combat")
-            snapshot = snapshot with { Event = ReadEventPayload(roomNode) };
+            snapshot = snapshot with { Event = ReadEventPayload(roomNode, snapshot.Player?.Gold ?? 0) };
 
         if (screen is "shop")
             snapshot = snapshot with { Shop = ReadShopPayload(roomNode, snapshot.Player?.Gold ?? 0) };

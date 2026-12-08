@@ -1106,15 +1106,19 @@ public static class ObserveView
         if (!payload.IsFinished && payload.Options.Count == 0)
             return Waiting(run, "event_dialogue", 600);
 
+        // 问号房 FakeMerchant：事件内嵌商店。货架展开时禁掉「前进」（游戏侧 ProceedButton 同样被禁用）。
+        ShopPayload? shop = payload.Shop;
+        bool shopOpen = shop is { IsOpen: true };
         var options = new List<ObserveOption>();
         foreach (EventOptionInfo o in payload.Options)
         {
+            bool blockedByShop = shopOpen && o.Proceed;
             options.Add(new ObserveOption
             {
                 Id = $"event:{o.Index}",
                 Kind = o.Proceed ? "proceed" : "event_option",
                 Label = o.TextKey.Length > 0 ? o.TextKey : o.TitleKey,
-                Enabled = !o.Locked,
+                Enabled = !o.Locked && !blockedByShop,
                 Data = new Dictionary<string, object?>
                 {
                     ["index"] = o.Index,
@@ -1124,8 +1128,49 @@ public static class ObserveView
                     ["proceed"] = o.Proceed,
                     ["chosen"] = o.Chosen,
                     ["relic"] = o.Relic,
+                    ["reason"] = blockedByShop ? "inventory_open" : null,
                 },
             });
+        }
+
+        var also = new List<ObserveOption>();
+        if (shop is not null)
+        {
+            if (!shop.IsOpen)
+            {
+                // 货架未展开：点商人打开（点开后条目才可买）。
+                options.Add(new ObserveOption
+                {
+                    Id = "shop:open",
+                    Kind = "open",
+                    Label = "merchant",
+                    Enabled = shop.OpenScreen is not null,
+                });
+            }
+            else
+            {
+                foreach (ShopEntryInfo e in shop.Entries.Where(x => x.Stocked))
+                {
+                    options.Add(new ObserveOption
+                    {
+                        Id = $"shop:{e.Index}",
+                        Kind = e.Category,
+                        Label = e.Item,
+                        Enabled = e.EnoughGold,
+                        Data = new Dictionary<string, object?>
+                        {
+                            ["category"] = e.Category,
+                            ["item"] = e.Item,
+                            ["cost"] = e.Cost,
+                            ["enoughGold"] = e.EnoughGold,
+                            ["embedded"] = true,
+                        },
+                    });
+                }
+
+                // 返回箭头（关闭货架）；关闭后 event:0 才重新可点。
+                also.Add(new ObserveOption { Id = "shop:leave", Kind = "leave", Label = "leave" });
+            }
         }
 
         return new ObserveSnapshot
@@ -1133,6 +1178,7 @@ public static class ObserveView
             Ok = true,
             Phase = "event_choice",
             Options = options,
+            Also = also,
             Note = payload.Kind == "default" ? null : payload.Kind,
             Player = Me(run),
             Run = run.Run,

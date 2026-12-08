@@ -36,7 +36,7 @@
 | `card_reward` | `cardReward` | `card_choice` | `card:<i>` / `card_alt:<i>` / `skip` |
 | `card_select` | `cardSelect`（网格 / bundles） | `card_choice` | `card_select:<i>` / `confirm` / `cancel` / `skip` |
 | `relic_select` | `relicSelect` | `relic_choice` | `relic:<i>` / `relic:skip` |
-| `event` / `event_combat` | `event` | `event_choice` | `event:<i>` |
+| `event` / `event_combat` | `event` | `event_choice` | `event:<i>`（FakeMerchant 另有 `shop:open` / `shop:<i>`） |
 | `shop` | `shop` | `shop` | `shop:open` / `shop:<i>` / `shop:leave` |
 | `rest` | `rest` | `rest` | `rest:<OptionId>` / `rest:skip` |
 | `treasure` | `treasure` | `treasure` | `treasure:open` / `relic:<i>`→`treasure:relic:<i>` / `treasure:skip` / `treasure:proceed` |
@@ -542,7 +542,8 @@ POST /api/act {"id":"endturn"}
       "titleKey": "BIG_FISH.pages.INITIAL.options.FISH.title",
       "locked": false, "proceed": false, "chosen": false, "relic": null,
       "screen": { "x": 700, "y": 500 } }
-  ]
+  ],
+  "shop": null            // 事件内嵌商店（问号房 FakeMerchant）：同 §13 的 shop 负载 + embedded=true
 }
 ```
 
@@ -550,10 +551,18 @@ POST /api/act {"id":"endturn"}
   一个合成的 Proceed 选项（`textKey="PROCEED"`），负载也同步给 index=0 的 proceed 项。
 - 坐标来源 `NEventLayout._optionsContainer` 的原生子节点（`AddOptions` 按索引创建，顺序一致）；
   `kind=="custom"` 无标准容器时退回一次堆枚举（`NEventOptionButton._event` 过滤）。
+  结束态（proceed）容器坐标读不到时，再按 `_event` 过滤取 `Option.IsProceed=true` 的按钮中心，
+  仍读不到保持 `screen=null`（fail-closed，不猜坐标）。
 - 对白态（选项未生成）：`!isFinished && options.length==0` → `observe` 返回 `waiting:event_dialogue`（等文本/动画）。
 - `event_combat` 且 `combat.inCombat` → `observe` 走普通 `combat` 决策（事件内嵌战斗）。
+- **自定义商店事件 FakeMerchant（问号房）**：`kind="custom"`、`modelId="FAKE_MERCHANT"`、`isFinished` 恒 true；
+  跳过堆扫描，改输出 `event.shop`（`embedded=true`，商品来自 `FakeMerchant._inventory._relicEntries`，
+  坐标取 `NFakeMerchant.%Inventory` 的 `_relicContainer` 子节点）；合成 proceed 的 `screen` 取
+  `NFakeMerchant._proceedButton`（返回地图）。货架展开期间该按钮被游戏禁用，`observe` 给 `event:0`
+  `enabled=false` + `data.reason="inventory_open"`。
 
 动作：`POST /api/act {"id":"event:0"}`。校验：屏幕、index 存在、`!locked`、`screen!=null`；
+FakeMerchant 货架展开时额外拒绝（`inventory is open; close it first`）。
 点后轮询 ≤3s 验证屏幕/选项/`isFinished`/玩家数值变化，否则 `unverified`。
 拒绝：`not on event screen` / `out of range` / `is locked` / `no clickable coordinate`。
 
@@ -563,6 +572,7 @@ POST /api/act {"id":"endturn"}
 "shop": {
   "isOpen": true, "gold": 117,
   "isBlitz": false, "choicesRemaining": null, // 快速模式（Blitz）商店：条目来自 _blitzEntries
+  "embedded": false,                         // true=事件内嵌商店（§12 FakeMerchant），动作 id 不变
   "backScreen": { "x": 200, "y": 900 },      // 关闭货架（NMerchantInventory._backButton）
   "proceedScreen": { "x": 1217, "y": 579 },  // 离开商店（NMerchantRoom._proceedButton）
   "entries": [
@@ -582,6 +592,12 @@ POST /api/act {"id":"endturn"}
 - `stocked`：卡= `CreationResult!=null`；遗物/药水= `Model!=null`；删卡= `!Used`。
 - **货架未展开**（`isOpen=false`，刚进店）时条目坐标为空/屏外，`observe` 只给 `shop:open`；
   购买也会被拒绝。`shop:open` 点 `NMerchantRoom._merchantButton`，轮询 `isOpen=true` 后再等 350ms 稳定。
+- **事件内嵌商店**（`embedded=true`，问号房 FakeMerchant）：条目只有 `category="relic"`，来自
+  `FakeMerchant._inventory._relicEntries`（`stocked = Model!=null`，`cost = _cost`，事件房不触发商人调价 hook）；
+  坐标取 `NFakeMerchant.%Inventory` 的 `_relicContainer` 子节点（收起时容器整体在 y=-1000，坐标返回 null）；
+  `openScreen = NFakeMerchant.MerchantButton`、`backScreen = NMerchantInventory._backButton`（左侧红色返回箭头）、
+  `proceedScreen = NFakeMerchant._proceedButton`（返回地图，展开期间读不到）。observe 相位仍是 `event_choice`，
+  选项为 `event:0` + `shop:open`（收起）/`shop:<i>`（展开，`data.embedded=true`），`also=[shop:leave]`。
 
 动作：
 - `{"id":"shop:open"}` 打开货架。拒绝：`already open` / `merchant button coordinate unavailable`。
@@ -589,6 +605,7 @@ POST /api/act {"id":"endturn"}
   拒绝：`shop inventory is closed` / `out of stock` / `not enough gold` / `out of range` / `no clickable coordinate`。
 - `{"id":"shop:leave"}` 离开。货架展开时先点 `backScreen` 并轮询 `isOpen==false`（≤2.5s），再点 `proceedScreen`；
   关不掉或坐标缺失直接 `rejected`（`shop back button coordinate unavailable`）。
+  事件内嵌商店（`embedded=true`）只关货架（返回箭头），离开事件用 `event:0`；已关闭时给 `event inventory is already closed`。
 - 买删卡服务（`removal`）后进入 `NDeckCardSelectScreen`（`screen=card_select`），选牌见 §17。
 - **快速模式（Blitz）商店**：`isBlitz=true`、`choicesRemaining` 为剩余选择次数；条目 `category="blitz"`，
   `item` = `BlitzMerchantEntryType` 名（`CardUpgrade` / `CardReward` / `Relic` / `CardRemoval` …），`cost=0`，
@@ -873,7 +890,7 @@ POST /api/act {"id":"endturn"}
 | --- | --- |
 | 通用 | `not on <screen> screen (screen=...)`、`<thing> out of range (count=N)`、`no clickable coordinate` |
 | combat | `not your turn`、`card <uid> not in hand`、`target enemy is dead` |
-| 事件/商店/休息/宝箱 | `option is locked`、`item is sold out`、`not enough gold`、`shop is closed (send shop:open)` |
+| 事件/商店/休息/宝箱 | `option is locked`、`item is sold out`、`not enough gold`、`shop is closed (send shop:open)`、`event inventory is open; close it first`、`event inventory is already closed` |
 | 选卡 | `preview state`、`selection is already full (max=N)`、`bundle N out of range` |
 | 药水 | `potion slot N is empty or not found`、`potion popup did not open`、`potion is targeting but no enemy coordinate is available`、`bad potion target`、`target enemy <uid> not alive` |
 | 遗物/终局 | `relic N out of range`、`skip button coordinate unavailable`、`game_over verb 'X' is not available` |

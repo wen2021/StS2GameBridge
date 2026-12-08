@@ -201,7 +201,8 @@ POST /api/action/pick-card-reward      {"index":1}
 
 | 屏 | 语义来源 | 坐标来源 |
 |---|---|---|
-| event | `EventModel._currentOptions`（`EventOption`） | `NEventLayout._optionsContainer` 原生子节点（custom 布局退回堆枚举） |
+| event | `EventModel._currentOptions`（`EventOption`） | `NEventLayout._optionsContainer` 原生子节点（custom 布局退回堆枚举；结束态读不到再按 `Option.IsProceed` 兜底） |
+| event（FakeMerchant 问号房） | `FakeMerchant._inventory._relicEntries` → `event.shop`（`embedded=true`） | `NFakeMerchant.%Inventory._relicContainer` 子节点；proceed 取 `_proceedButton` |
 | shop | `MerchantInventory` 五类条目列表；快速模式（Blitz）走 `_blitzEntries` + `%BlitzSlots`（未开架只给 `shop:open`） | 各分类容器原生子节点的 `Hitbox` 子节点中心 |
 | rest | `RestSiteSynchronizer._restSites[local].options` | `NRestSiteRoom._choicesContainer` 原生子节点 |
 | treasure | `NTreasureRoom` 阶段字段 + `TreasureRoomRelicSynchronizer.CurrentRelics` | `_chestButton` / `_holdersInUse` / `_proceedButton` |
@@ -353,7 +354,7 @@ GameBridge/
 - API 契约：[docs/bridge-state-api.md](docs/bridge-state-api.md)
 - 阶段与待办：[docs/handoff-fullrun-api.md](docs/handoff-fullrun-api.md)
 - **二次开发指南：[agent.md](agent.md)**（架构、代码地图、新增一屏步骤、已知坑）
-- 测试：`tools/SeqTest`（289 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
+- 测试：`tools/SeqTest`（297 断言）、`tools/StateTest`、`tools/NativeProbe`、`tools/CardCatalogCheck`
 
 ## 运行日志
 

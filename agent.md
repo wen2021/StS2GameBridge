@@ -26,7 +26,7 @@ $env:DOTNET_CLI_HOME='D:\makemod\sthes2\.dotnet_home'
 $env:NUGET_PACKAGES='D:\makemod\sthes2\.nuget\packages'
 dotnet build 'D:\makemod\sthes2\tools\GameBridge\GameBridge.csproj' -c Release -v q --nologo
 
-# 单测（当前 289 断言）
+# 单测（当前 297 断言）
 dotnet run --project 'D:\makemod\sthes2\tools\SeqTest\SeqTest.csproj' -c Release
 
 # 一次性 CLI（stdout 只有 JSON）
@@ -143,7 +143,7 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 ## 8. 测试
 
 - `SeqTest` 启动假 `BridgeServer` + `FakeRunReader`，通过真实 HTTP 路径断言；
-  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 289）。
+  新增断言用 `Check("描述", 条件)` 累加，最后打印总数（当前 297）。
 - 单测不碰游戏，不验证真实坐标/UI；**UI 相关必须活体验证**。
 - 活体验证建议顺序：`observe` 看 phase → `act` → `run` 读状态 → 日志看 `[input]` 点击坐标。
 
@@ -206,6 +206,13 @@ $env:GAMEBRIDGE_LOG='<可写目录>\gamebridge.log'
 21. **药水 target 不能只认整数槽位**：`potion:use:<slot>` 旧实现把 `int.TryParse` 失败的 target 静默变成 null，
     结果 `enemy:<uid>` 永远命中第一个存活敌人。现在 target 接受整数槽位或 `enemy:<uid>`（桥内按当前快照解析），
     映射依据是 observe `targets[].data.slot`；非法字符串直接 `bad potion target`，不再静默退化。
+22. **`_isFinished=true` ≠ 事件没有内容**：问号房 `FakeMerchant`（桩商人）是自定义布局，`_isFinished` 恒 true、
+    没有 `_optionsContainer`/`NEventOptionButton`，商品在 `FakeMerchant._inventory`，UI 在 `NFakeMerchant.%Inventory`
+    （`NMerchantInventory`，收起时 `_slotsContainer` 在 y=-1000）。proceed 坐标取 `NFakeMerchant._proceedButton`，
+    货架展开期间该按钮被禁用；`event:0` 的坐标不能靠容器子节点兜底。
+23. **事件结束态没有独立的「前进」按钮字段**：v0.114.0 `NEventRoom.SetOptions()` 在 `IsFinished` 时把 PROCEED
+    做成普通 `EventOption` 塞进 `_optionsContainer`（按钮 `IsProceed=true`）。桥优先读容器子节点，读不到时按
+    `_event` 过滤 `Option.IsProceed` 的按钮兜底，仍读不到保持 `null`（fail-closed），不要加固定坐标兜底。
 
 ## 10. 文档索引
 

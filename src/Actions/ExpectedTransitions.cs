@@ -135,6 +135,26 @@ public static class Expected
     /// <summary>离开商店。</summary>
     public static Transition ShopLeft => new("shop:left", (_, a) => a.Screen != "shop");
 
+    /// <summary>事件内嵌商店（FakeMerchant）货架展开。</summary>
+    public static Transition EmbeddedShopOpened => new("event_shop:opened", (_, a) =>
+        a.Screen != "event" || a.Event?.Shop is { IsOpen: true });
+
+    /// <summary>事件内嵌商店货架关闭（返回箭头）。</summary>
+    public static Transition EmbeddedShopClosed => new("event_shop:closed", (_, a) =>
+        a.Screen != "event" || a.Event?.Shop is { IsOpen: false });
+
+    /// <summary>事件内嵌商店购买成功：金币下降 / 该条变售罄 / 离开事件屏。</summary>
+    public static Transition EmbeddedShopEntryBought(int index) => new($"event_shop:buy:{index}", (b, a) =>
+    {
+        if (a.Screen != "event")
+            return true;
+        if ((a.Player?.Gold ?? 0) < (b.Player?.Gold ?? 0))
+            return true;
+        ShopEntryInfo? prev = b.Event?.Shop?.Entries.FirstOrDefault(e => e.Index == index);
+        ShopEntryInfo? now = a.Event?.Shop?.Entries.FirstOrDefault(e => e.Index == index);
+        return prev is { Stocked: true } && now is { Stocked: false };
+    });
+
     /// <summary>休息处选项生效：离开休息屏，或选项减少 / 该选项消失。</summary>
     public static Transition RestOptionUsed(string optionId) => new($"rest:{optionId}", (b, a) =>
     {

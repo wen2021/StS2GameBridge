@@ -38,6 +38,9 @@ public sealed class ScreenActions
             return Fail($"event option {index} out of range (count={payload.Options.Count})");
         if (option.Locked)
             return Fail($"event option {index} ({option.TextKey}) is locked");
+        // 内嵌商店展开时游戏会禁用 ProceedButton：先关货架，避免点空。
+        if (option.Proceed && payload.Shop is { IsOpen: true })
+            return Fail("event inventory is open; close it first (shop:leave)", null, "not_ready");
         if (option.Screen is null)
             return Fail($"event option {index} has no clickable coordinate");
 
@@ -48,18 +51,16 @@ public sealed class ScreenActions
 
     // ---- 商店 ---------------------------------------------------------------
 
-    /// <summary>shop:open：点商人展开货架（展开前条目坐标都在屏外，不能买）。</summary>
+    /// <summary>shop:open：点商人展开货架（展开前条目坐标都在屏外，不能买）。事件内嵌商店同样适用。</summary>
     public ActionOutcome OpenShop()
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
             return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
-        if (before.Screen != "shop")
-            return Fail($"not on shop screen (screen={before.Screen})", Codes.NotOnScreen);
 
-        ShopPayload? payload = before.Shop;
+        ShopPayload? payload = ShopOf(before);
         if (payload is null)
-            return Fail("shop payload unavailable");
+            return Fail($"not on shop screen (screen={before.Screen})", Codes.NotOnScreen);
         if (payload.IsOpen)
             return Fail("shop inventory is already open");
         if (payload.OpenScreen is null)
@@ -68,7 +69,8 @@ public sealed class ScreenActions
         ScreenPoint at = payload.OpenScreen;
         _input.Click(at.X, at.Y);
 
-        RunSnapshot after = WaitFor(before, s => Expected.ShopOpened.Holds(before, s), 4000, out bool opened);
+        Transition expected = payload.Embedded ? Expected.EmbeddedShopOpened : Expected.ShopOpened;
+        RunSnapshot after = WaitFor(before, s => expected.Holds(before, s), 4000, out bool opened);
         return new ActionOutcome
         {
             Ok = opened,
@@ -76,25 +78,23 @@ public sealed class ScreenActions
             ClickedAt = at,
             ScreenBefore = before.Screen,
             ScreenAfter = after.Ok ? after.Screen : null,
-            Reason = opened ? null : $"declared transition '{Expected.ShopOpened.Name}' not observed after click",
+            Reason = opened ? null : $"declared transition '{expected.Name}' not observed after click",
             RetryAfterMs = opened ? null : PollMs,
             SnapshotAfter = after,
             InputSent = true,
         };
     }
 
-    /// <summary>shop:&lt;index&gt;：购买第 index 个货架条目（先校验库存与金币）。</summary>
+    /// <summary>shop:&lt;index&gt;：购买第 index 个货架条目（先校验库存与金币）。事件内嵌商店同样适用。</summary>
     public ActionOutcome BuyShopEntry(int index)
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
             return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
-        if (before.Screen != "shop")
-            return Fail($"not on shop screen (screen={before.Screen})", Codes.NotOnScreen);
 
-        ShopPayload? payload = before.Shop;
+        ShopPayload? payload = ShopOf(before);
         if (payload is null)
-            return Fail("shop payload unavailable");
+            return Fail($"not on shop screen (screen={before.Screen})", Codes.NotOnScreen);
         if (!payload.IsOpen)
             return Fail("shop inventory is closed (send shop:open first)");
 
@@ -110,21 +110,50 @@ public sealed class ScreenActions
 
         ScreenPoint at = entry.Screen;
         _input.Click(at.X, at.Y);
-        return VerifyChange(before, at, "bought", Expected.ShopEntryBought(index));
+        Transition expected = payload.Embedded
+            ? Expected.EmbeddedShopEntryBought(index)
+            : Expected.ShopEntryBought(index);
+        return VerifyChange(before, at, "bought", expected);
     }
 
-    /// <summary>shop:leave：先关货架（若展开），再点 ProceedButton 离开商店。</summary>
+    /// <summary>
+    /// shop:leave：普通商店先关货架再点 ProceedButton 离开；
+    /// 事件内嵌商店（FakeMerchant）只关闭货架（返回箭头），离开事件由 event:0 负责。
+    /// </summary>
     public ActionOutcome LeaveShop()
     {
         RunSnapshot before = _run.ReadRun();
         if (!before.Ok)
             return Fail($"run read failed: {before.Error}", Codes.StateReadFailed);
-        if (before.Screen != "shop")
+
+        ShopPayload? payload = ShopOf(before);
+        if (payload is null)
             return Fail($"not on shop screen (screen={before.Screen})", Codes.NotOnScreen);
 
-        ShopPayload? payload = before.Shop;
-        if (payload is null)
-            return Fail("shop payload unavailable");
+        if (payload.Embedded)
+        {
+            if (!payload.IsOpen)
+                return Fail("event inventory is already closed");
+            if (payload.BackScreen is null)
+                return Fail("shop back button coordinate unavailable");
+            ScreenPoint back = payload.BackScreen;
+            _input.Click(back.X, back.Y);
+
+            RunSnapshot afterClose = WaitFor(before, s => Expected.EmbeddedShopClosed.Holds(before, s),
+                2500, out bool didClose);
+            return new ActionOutcome
+            {
+                Ok = didClose,
+                Status = didClose ? "closed" : "applied_but_unverified",
+                ClickedAt = back,
+                ScreenBefore = before.Screen,
+                ScreenAfter = afterClose.Ok ? afterClose.Screen : null,
+                Reason = didClose ? null : "event inventory did not close after click",
+                RetryAfterMs = didClose ? null : PollMs,
+                SnapshotAfter = afterClose,
+                InputSent = true,
+            };
+        }
 
         if (payload.IsOpen)
         {
@@ -146,6 +175,14 @@ public sealed class ScreenActions
         _input.Click(at.X, at.Y);
         return VerifyChange(before, at, "left", Expected.ShopLeft);
     }
+
+    /// <summary>商店负载：普通商店取 RunSnapshot.Shop；事件内嵌商店取 Event.Shop。</summary>
+    private static ShopPayload? ShopOf(RunSnapshot run) => run.Screen switch
+    {
+        "shop" => run.Shop,
+        "event" => run.Event?.Shop,
+        _ => null,
+    };
 
     // ---- 休息处 -------------------------------------------------------------
 
